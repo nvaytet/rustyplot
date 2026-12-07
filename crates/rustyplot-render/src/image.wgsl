@@ -16,12 +16,15 @@ struct Uniforms {
 struct Params {
     // left, right, bottom, top
     extent: vec4<f32>,
+    // t = v * pre * clim.x + clim.y
     clim: vec2<f32>,
     size: vec2<u32>,
     cmap: u32,
     // 1 when row 0 is at the top of the extent
     flip: u32,
-    _pad: vec2<u32>,
+    // v is multiplied by this first, to keep the scale normal for huge ranges
+    pre: f32,
+    _pad: u32,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -54,7 +57,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         row = p.size.y - 1u - row;
     }
     let v = textureLoad(z_tex, vec2<u32>(col, row), 0).r;
-    let t = clamp((v - p.clim.x) / (p.clim.y - p.clim.x), 0.0, 1.0);
+    // NaN and infinity are transparent. Tested on the bits, since WGSL gives
+    // no guarantee that a float comparison against NaN survives optimisation.
+    if (bitcast<u32>(v) & 0x7f800000u) == 0x7f800000u {
+        discard;
+    }
+    let t = clamp(v * p.pre * p.clim.x + p.clim.y, 0.0, 1.0);
     let idx = u32(t * 255.0 + 0.5);
     return textureLoad(lut_tex, vec2<u32>(idx, p.cmap), 0);
 }

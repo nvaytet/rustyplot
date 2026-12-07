@@ -518,3 +518,24 @@ def test_image_explicit_extent_survives_a_new_shape():
     img = ax.image(np.zeros((2, 2)), extent=(0, 10, 0, 5))
     img.z = np.zeros((3, 3))
     assert img.extent == (0.0, 10.0, 0.0, 5.0)
+
+
+def test_image_rejected_set_does_not_leak_into_later_updates():
+    fig, ax = rp.subplots()
+    img = ax.image(np.zeros((2, 2)))
+    with pytest.raises(ValueError):
+        img.set(extent=(0, 10, 0, 5), cmap="nope")
+    img.cmap = "magma"
+    assert img.extent == (-0.5, 1.5, -0.5, 1.5)
+    img.z = np.zeros((3, 3))
+    assert img.extent == (-0.5, 2.5, -0.5, 2.5)
+
+
+def test_image_validates_extent_and_limits_in_float32():
+    _, ax = rp.subplots()
+    with pytest.raises(ValueError, match="left < right"):
+        ax.image(np.zeros((2, 2)), extent=(16777216, 16777217, 0, 1))
+    with pytest.raises(ValueError, match="finite"):
+        ax.image(np.zeros((2, 2)), vmax=float("nan"))
+    with pytest.raises(ValueError, match="finite"):
+        ax.image(np.zeros((2, 2)), vmin=1e300)

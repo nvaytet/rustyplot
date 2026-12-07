@@ -11,26 +11,35 @@ const COLORMAPS: &[u8] = include_bytes!("colormaps.bin");
 const LUT_WIDTH: u32 = 256;
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 struct ImageParams {
     extent: [f32; 4],
     clim: [f32; 2],
     size: [u32; 2],
     cmap: u32,
     flip: u32,
-    _pad: [u32; 2],
+    pre: f32,
+    _pad: u32,
 }
 
 impl ImageParams {
     fn new(img: &ImageSeries) -> Self {
         let (lo, hi) = img.clim();
+        // t = v * scale + bias, computed in f64 so a range wider than f32 can
+        // hold still normalises instead of overflowing in the shader.
+        let span = hi as f64 - lo as f64;
+        // For a huge span the reciprocal is subnormal, which GPUs flush to
+        // zero; pre-scaling the value by a power of two keeps it normal.
+        let pre = if span > 1e30 { 2f64.powi(-64) } else { 1.0 };
+        let scale = 1.0 / (span * pre);
         Self {
             extent: img.extent,
-            clim: [lo, hi],
+            clim: [scale as f32, (-(lo as f64) * pre * scale) as f32],
             size: [img.nx as u32, img.ny as u32],
             cmap: img.cmap.index(),
             flip: matches!(img.origin, Origin::Upper) as u32,
-            _pad: [0; 2],
+            pre: pre as f32,
+            _pad: 0,
         }
     }
 }
@@ -45,7 +54,8 @@ pub(crate) struct ImageGpu {
     size: (usize, usize),
     /// What was last uploaded, to skip redundant work: `Renderer::upload`
     /// runs on every artist change, not only this image's.
-    uploaded: ImageSeries,
+    uploaded_z: Vec<f32>,
+    uploaded_params: ImageParams,
 }
 
 pub(crate) struct ImagePipeline {
@@ -168,20 +178,38 @@ impl ImagePipeline {
         images: impl Iterator<Item = (ArtistId, &'a ImageSeries)>,
     ) {
         let mut old = std::mem::take(gpus);
+        let max = device.limits().max_texture_dimension_2d as usize;
         for (id, img) in images {
+            if img.nx > max || img.ny > max {
+                // Callers that can report an error (the wasm entry point) check
+                // first; this keeps any other caller from creating an invalid
+                // texture.
+                log::error!(
+                    "skipping a {} x {} image: the device's texture limit is {max} pixels per side",
+                    img.ny,
+                    img.nx
+                );
+                continue;
+            }
             let mut gpu = match old.iter().position(|g| g.id == id) {
                 Some(i) => old.swap_remove(i),
                 None => self.create(device, queue, id, img),
             };
-            if gpu.uploaded != *img {
-                if gpu.size != (img.nx, img.ny) {
-                    gpu = self.create(device, queue, id, img);
-                } else {
-                    if gpu.uploaded.z != img.z {
-                        write_z(queue, &gpu.texture, img);
-                    }
-                    queue.write_buffer(&gpu.params, 0, bytemuck::bytes_of(&ImageParams::new(img)));
-                    gpu.uploaded = img.clone();
+            if gpu.size != (img.nx, img.ny) {
+                gpu = self.create(device, queue, id, img);
+            } else {
+                // Bitwise, so a NaN texel does not make an unchanged image
+                // look modified on every sync.
+                let same_z = gpu.uploaded_z.len() == img.z.len()
+                    && gpu.uploaded_z.iter().zip(&img.z).all(|(a, b)| a.to_bits() == b.to_bits());
+                if !same_z {
+                    write_z(queue, &gpu.texture, img);
+                    gpu.uploaded_z.clone_from(&img.z);
+                }
+                let params = ImageParams::new(img);
+                if params != gpu.uploaded_params {
+                    queue.write_buffer(&gpu.params, 0, bytemuck::bytes_of(&params));
+                    gpu.uploaded_params = params;
                 }
             }
             gpus.push(gpu);
@@ -241,7 +269,8 @@ impl ImagePipeline {
             params,
             bind_group,
             size: (img.nx, img.ny),
-            uploaded: img.clone(),
+            uploaded_z: img.z.clone(),
+            uploaded_params: ImageParams::new(img),
         }
     }
 
@@ -423,6 +452,22 @@ mod tests {
         let upper = quadrants(&img, wgpu::TextureFormat::Rgba8Unorm).unwrap();
         assert!(close(upper[0], c(0)) && close(upper[1], c(1)), "{upper:?}");
         assert!(close(upper[2], c(2)) && close(upper[3], c(3)), "{upper:?}");
+    }
+
+    #[test]
+    fn non_finite_values_are_transparent_and_wide_ranges_still_map() {
+        let mut img = ImageSeries::new(vec![f32::NAN, 1.0, f32::INFINITY, 3.0e38], 2, 2);
+        img.extent = [0.0, 2.0, 0.0, 2.0];
+        img.vmin = Some(-3.0e38);
+        img.vmax = Some(3.0e38);
+        let Some(q) = quadrants(&img, wgpu::TextureFormat::Rgba8Unorm) else {
+            return;
+        };
+        let clear = [255, 0, 255, 255];
+        assert_eq!(q[2], clear, "{q:?}");
+        assert_eq!(q[0], clear, "{q:?}");
+        assert!(close(q[3], lut(Colormap::Viridis, 128)), "{q:?}");
+        assert!(close(q[1], lut(Colormap::Viridis, 255)), "{q:?}");
     }
 
     #[test]

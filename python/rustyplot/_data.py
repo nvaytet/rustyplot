@@ -61,7 +61,10 @@ def to_extent(extent, nx: int, ny: int) -> tuple[float, float, float, float]:
     """Validate `(left, right, bottom, top)`, defaulting to pixel centres on integers."""
     if extent is None:
         return (-0.5, nx - 0.5, -0.5, ny - 0.5)
-    values = np.asarray(extent, dtype=np.float64).reshape(-1)
+    # float32 is what the renderer sees, so check what it will actually get:
+    # two edges that differ only beyond float32 precision are equal there.
+    with np.errstate(over="ignore"):
+        values = np.asarray(extent, dtype=np.float32).reshape(-1)
     if values.size != 4 or not np.all(np.isfinite(values)):
         raise ValueError("`extent` must be four finite numbers: (left, right, bottom, top).")
     left, right, bottom, top = (float(v) for v in values)
@@ -80,8 +83,12 @@ def check_choice(value: str, choices: tuple[str, ...], name: str) -> str:
 
 
 def check_clim(vmin, vmax) -> tuple[float | None, float | None]:
-    vmin = None if vmin is None else float(vmin)
-    vmax = None if vmax is None else float(vmax)
+    with np.errstate(over="ignore"):
+        vmin = None if vmin is None else float(np.float32(vmin))
+        vmax = None if vmax is None else float(np.float32(vmax))
+    for name, v in (("vmin", vmin), ("vmax", vmax)):
+        if v is not None and not np.isfinite(v):
+            raise ValueError(f"`{name}` must be a finite number (within float32 range), got {v}.")
     if vmin is not None and vmax is not None and vmin >= vmax:
         raise ValueError(f"`vmin` ({vmin}) must be less than `vmax` ({vmax}).")
     return vmin, vmax

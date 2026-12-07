@@ -26,7 +26,7 @@ impl Artist {
         match self {
             Self::Scatter(s) => s.len(),
             Self::Line(l) => l.len(),
-            Self::Image(i) => i.nx * i.ny,
+            Self::Image(i) => i.z.len(),
         }
     }
 

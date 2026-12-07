@@ -141,7 +141,7 @@ class Axes:
             },
             {"z": data.tobytes()},
         )
-        return ImageArtist(self._figure, artist_id, extent)
+        return ImageArtist(self._figure, artist_id, None if extent is None else resolved_extent)
 
     def plot(self, x, y, line: dict | None = None, marker: dict | None = None, color=None) -> LineArtist:
         """Draw a polyline through `x`, `y`.

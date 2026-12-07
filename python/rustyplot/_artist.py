@@ -310,10 +310,12 @@ class ImageArtist(Artist):
             ny, nx = data.shape
         else:
             ny, nx = old["ny"], old["nx"]
-        if extent is not unset:
-            self._extent_arg = extent
-        # A new shape reuses the default extent unless one was given.
-        new_extent = to_extent(self._extent_arg, nx, ny)
+        # A new shape reuses the default extent unless one was given. Only
+        # committed to `self` once everything below has validated.
+        extent_arg = self._extent_arg if extent is unset else (
+            None if extent is None else to_extent(extent, nx, ny)
+        )
+        new_extent = to_extent(extent_arg, nx, ny)
         new_origin = old["origin"] if origin is unset else check_choice(origin, ORIGINS, "origin")
         new_cmap = old["cmap"] if cmap is unset else check_choice(cmap, COLORMAPS, "cmap")
         new_vmin, new_vmax = check_clim(
@@ -333,4 +335,5 @@ class ImageArtist(Artist):
             },
             buffers=buffers,
         )
+        self._extent_arg = extent_arg
         return self

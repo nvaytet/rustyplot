@@ -105,13 +105,12 @@ impl ImageSeries {
                 self.ny, self.nx
             ));
         }
-        if self.z.len() != self.nx * self.ny {
+        if self.nx.checked_mul(self.ny) != Some(self.z.len()) {
             return bad(format!(
-                "`z` has {} values but shape ({}, {}) needs {}",
+                "`z` has {} values but shape ({}, {}) does not match",
                 self.z.len(),
                 self.ny,
                 self.nx,
-                self.nx * self.ny
             ));
         }
         let [x0, x1, y0, y1] = self.extent;
@@ -124,6 +123,9 @@ impl ImageSeries {
                  use `origin` to choose which end holds row 0, rather than reversing the extent",
                 self.extent
             ));
+        }
+        if [self.vmin, self.vmax].iter().flatten().any(|v| !v.is_finite()) {
+            return bad("`vmin` and `vmax` must be finite".into());
         }
         if let (Some(lo), Some(hi)) = (self.vmin, self.vmax)
             && lo >= hi
@@ -148,7 +150,9 @@ impl ImageSeries {
         if lo < hi {
             (lo, hi)
         } else {
-            (lo - 0.5, lo + 0.5)
+            // Wide enough to survive f32 rounding at large magnitudes.
+            let d = (lo.abs() * 1e-3).max(0.5);
+            (lo - d, lo + d)
         }
     }
 
@@ -174,7 +178,7 @@ mod tests {
     fn validate_rejects_bad_shape_and_extent_with_advice() {
         let mut img = ImageSeries::new(vec![0.0; 5], 3, 2);
         let msg = img.validate().unwrap_err().to_string();
-        assert!(msg.contains("5 values") && msg.contains("needs 6"), "{msg}");
+        assert!(msg.contains("5 values") && msg.contains("does not match"), "{msg}");
 
         img.z = vec![0.0; 6];
         img.extent = [1.0, 0.0, 0.0, 1.0];
@@ -188,7 +192,10 @@ mod tests {
         img.vmin = Some(2.0);
         img.vmax = Some(1.0);
         assert!(img.validate().is_err());
+        img.vmax = Some(f32::NAN);
+        assert!(img.validate().is_err());
         assert!(ImageSeries::new(vec![], 0, 0).validate().is_err());
+        assert!(ImageSeries::new(vec![], usize::MAX / 2 + 1, 2).validate().is_err());
     }
 
     #[test]
@@ -199,6 +206,8 @@ mod tests {
         assert_eq!(img.clim(), (0.0, 2.0));
         let flat = ImageSeries::new(vec![3.0; 4], 2, 2);
         assert_eq!(flat.clim(), (2.5, 3.5));
+        let (lo, hi) = ImageSeries::new(vec![1e8; 4], 2, 2).clim();
+        assert!(lo < 1e8 && hi > 1e8);
         let all_nan = ImageSeries::new(vec![f32::NAN; 4], 2, 2);
         assert_eq!(all_nan.clim(), (0.0, 1.0));
     }
