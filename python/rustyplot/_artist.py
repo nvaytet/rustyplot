@@ -15,7 +15,19 @@ from __future__ import annotations
 
 import numpy as np
 
-from ._data import from_bytes, to_colors, to_float32, to_sizes, to_xy
+from ._data import (
+    COLORMAPS,
+    ORIGINS,
+    check_choice,
+    check_clim,
+    from_bytes,
+    to_colors,
+    to_extent,
+    to_float32,
+    to_image,
+    to_sizes,
+    to_xy,
+)
 
 
 class Artist:
@@ -211,3 +223,114 @@ class LineArtist(PointsArtist):
 
     def _write(self, xs: np.ndarray, ys: np.ndarray) -> None:
         self._figure._update_artist(self._id, buffers={"x": xs.tobytes(), "y": ys.tobytes()})
+
+
+class ImageArtist(Artist):
+    """A scalar image on a regular grid, returned by [`Axes.image`][rustyplot.Axes.image].
+
+    Changing `cmap`, `vmin` or `vmax` is a cheap uniform write on the GPU; the
+    values are only re-uploaded when `z` changes.
+    """
+
+    def __init__(self, figure, artist_id: int, extent_arg) -> None:
+        super().__init__(figure, artist_id)
+        # As passed, so a `z` of a new shape without an explicit extent gets
+        # the default extent for that shape.
+        self._extent_arg = extent_arg
+
+    def _props(self) -> dict:
+        return self._spec()["props"]
+
+    @property
+    def z(self) -> np.ndarray:
+        """The values, as a read-only `(ny, nx)` float32 array."""
+        p = self._props()
+        return from_bytes(self._spec()["buffers"]["z"]).reshape(p["ny"], p["nx"])
+
+    @z.setter
+    def z(self, value) -> None:
+        self.set(z=value)
+
+    @property
+    def extent(self) -> tuple[float, float, float, float]:
+        """`(left, right, bottom, top)` in data coordinates."""
+        return tuple(self._props()["extent"])
+
+    @extent.setter
+    def extent(self, value) -> None:
+        self.set(extent=value)
+
+    @property
+    def origin(self) -> str:
+        return self._props()["origin"]
+
+    @origin.setter
+    def origin(self, value: str) -> None:
+        self.set(origin=value)
+
+    @property
+    def cmap(self) -> str:
+        return self._props()["cmap"]
+
+    @cmap.setter
+    def cmap(self, value: str) -> None:
+        self.set(cmap=value)
+
+    @property
+    def vmin(self) -> float | None:
+        """Lower colour limit, or `None` when it follows the data."""
+        return self._props()["vmin"]
+
+    @vmin.setter
+    def vmin(self, value) -> None:
+        self.set(vmin=value)
+
+    @property
+    def vmax(self) -> float | None:
+        """Upper colour limit, or `None` when it follows the data."""
+        return self._props()["vmax"]
+
+    @vmax.setter
+    def vmax(self, value) -> None:
+        self.set(vmax=value)
+
+    _UNSET = object()
+
+    def set(self, *, z=_UNSET, extent=_UNSET, origin=_UNSET, cmap=_UNSET, vmin=_UNSET, vmax=_UNSET):
+        """Change several properties in one update, and so one redraw.
+
+        >>> img.set(z=new_frame, vmin=0, vmax=1)
+        """
+        unset = self._UNSET
+        old = self._props()
+        buffers = {}
+        if z is not unset:
+            data = to_image(z)
+            buffers["z"] = data.tobytes()
+            ny, nx = data.shape
+        else:
+            ny, nx = old["ny"], old["nx"]
+        if extent is not unset:
+            self._extent_arg = extent
+        # A new shape reuses the default extent unless one was given.
+        new_extent = to_extent(self._extent_arg, nx, ny)
+        new_origin = old["origin"] if origin is unset else check_choice(origin, ORIGINS, "origin")
+        new_cmap = old["cmap"] if cmap is unset else check_choice(cmap, COLORMAPS, "cmap")
+        new_vmin, new_vmax = check_clim(
+            old["vmin"] if vmin is unset else vmin,
+            old["vmax"] if vmax is unset else vmax,
+        )
+        self._figure._update_artist(
+            self._id,
+            props={
+                "nx": nx,
+                "ny": ny,
+                "extent": list(new_extent),
+                "origin": new_origin,
+                "cmap": new_cmap,
+                "vmin": new_vmin,
+                "vmax": new_vmax,
+            },
+            buffers=buffers,
+        )
+        return self

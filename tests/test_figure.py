@@ -451,3 +451,70 @@ def test_line_handles_survive_later_plot_calls(data):
     first.y = np.arange(100, dtype=np.float64)
     np.testing.assert_allclose(first.y, np.arange(100))
     assert [a["axes"] for a in artists(fig)] == [1, 0, 1]
+
+
+def test_image_adds_an_artist_with_default_extent_and_binary_z():
+    z = np.arange(6, dtype=np.float64).reshape(2, 3)
+    fig, ax = rp.subplots()
+    ax.image(z)
+    (spec,) = artists(fig, "image")
+    assert spec["buffers"]["z"] == z.astype(np.float32).tobytes()
+    assert spec["props"] == {
+        "nx": 3,
+        "ny": 2,
+        "extent": [-0.5, 2.5, -0.5, 1.5],
+        "origin": "lower",
+        "cmap": "viridis",
+        "vmin": None,
+        "vmax": None,
+    }
+
+
+@pytest.mark.parametrize(
+    "kwargs, match",
+    [
+        ({"z": np.zeros(4)}, "two-dimensional"),
+        ({"z": np.zeros((2, 2, 3))}, "RGB"),
+        ({"z": np.zeros((0, 3))}, "empty"),
+        ({"z": np.zeros((2, 2)), "extent": (1, 0, 0, 1)}, "origin='upper'"),
+        ({"z": np.zeros((2, 2)), "origin": "top"}, "lower, upper"),
+        ({"z": np.zeros((2, 2)), "cmap": "jet"}, "viridis"),
+        ({"z": np.zeros((2, 2)), "vmin": 2, "vmax": 1}, "less than"),
+    ],
+)
+def test_image_rejects_bad_input_with_advice(kwargs, match):
+    _, ax = rp.subplots()
+    with pytest.raises(ValueError, match=match):
+        ax.image(**kwargs)
+
+
+def test_image_handle_updates_in_place_without_reframing():
+    fig, ax = rp.subplots()
+    img = ax.image(np.zeros((2, 3)))
+    rev = artists(fig)[0]["rev"]
+    img.set(z=np.ones((4, 5)), cmap="magma", vmax=3)
+    (spec,) = artists(fig, "image")
+    assert spec["rev"] != rev
+    assert (spec["props"]["ny"], spec["props"]["nx"]) == (4, 5)
+    # No explicit extent was given, so it follows the new shape.
+    assert img.extent == (-0.5, 4.5, -0.5, 3.5)
+    assert (img.cmap, img.vmin, img.vmax) == ("magma", None, 3.0)
+    assert img.z.shape == (4, 5)
+    with pytest.raises(ValueError):
+        img.z[0, 0] = 1
+
+
+def test_image_rejected_update_leaves_artist_unchanged():
+    fig, ax = rp.subplots()
+    img = ax.image(np.zeros((2, 2)), vmin=0, vmax=1)
+    before = artists(fig)[0]
+    with pytest.raises(ValueError):
+        img.vmin = 5
+    assert artists(fig)[0] is before
+
+
+def test_image_explicit_extent_survives_a_new_shape():
+    _, ax = rp.subplots()
+    img = ax.image(np.zeros((2, 2)), extent=(0, 10, 0, 5))
+    img.z = np.zeros((3, 3))
+    assert img.extent == (0.0, 10.0, 0.0, 5.0)

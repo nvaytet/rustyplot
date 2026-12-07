@@ -2,8 +2,18 @@
 
 from __future__ import annotations
 
-from ._artist import LineArtist, ScatterArtist
-from ._data import to_colors, to_float32, to_sizes
+from ._artist import ImageArtist, LineArtist, ScatterArtist
+from ._data import (
+    COLORMAPS,
+    ORIGINS,
+    check_choice,
+    check_clim,
+    to_colors,
+    to_extent,
+    to_float32,
+    to_image,
+    to_sizes,
+)
 
 _LINE_STYLES = ("solid", "dashed")
 _MARKER_STYLES = ("o",)
@@ -83,6 +93,55 @@ class Axes:
             },
         )
         return ScatterArtist(self._figure, artist_id, size, color)
+
+    def image(
+        self,
+        z,
+        extent=None,
+        origin: str = "lower",
+        cmap: str = "viridis",
+        vmin: float | None = None,
+        vmax: float | None = None,
+    ) -> ImageArtist:
+        """Draw a 2-D array as an image of equally sized pixels.
+
+        `z` has shape `(ny, nx)`; each value becomes one pixel, coloured by
+        mapping `vmin..vmax` (default: the data's range) through `cmap`.
+
+        `extent` is `(left, right, bottom, top)` in data coordinates. The
+        default puts pixel centres on integers, `(-0.5, nx - 0.5, -0.5,
+        ny - 0.5)`. `origin` says where row 0 goes: `"lower"` (the default)
+        puts it at the bottom with y increasing upward, `"upper"` at the top,
+        as a photograph is stored. Neither inverts the y axis.
+
+        Colormaps: viridis, gray, plasma, magma, inferno, coolwarm.
+
+        Returns a handle whose data and style stay mutable:
+
+        >>> img = ax.image(z)
+        >>> img.cmap = "magma"
+        """
+        data = to_image(z)
+        ny, nx = data.shape
+        resolved_extent = to_extent(extent, nx, ny)
+        check_choice(origin, ORIGINS, "origin")
+        check_choice(cmap, COLORMAPS, "cmap")
+        vmin, vmax = check_clim(vmin, vmax)
+        artist_id = self._figure._add_artist(
+            self._index,
+            "image",
+            {
+                "nx": nx,
+                "ny": ny,
+                "extent": list(resolved_extent),
+                "origin": origin,
+                "cmap": cmap,
+                "vmin": vmin,
+                "vmax": vmax,
+            },
+            {"z": data.tobytes()},
+        )
+        return ImageArtist(self._figure, artist_id, extent)
 
     def plot(self, x, y, line: dict | None = None, marker: dict | None = None, color=None) -> LineArtist:
         """Draw a polyline through `x`, `y`.

@@ -81,6 +81,23 @@ ax.plot(t, fitted, line={"style": "solid", "width": 2.0}, marker={"style": "o", 
 
 `scatter()` behaves the same way: every call adds a new scatter artist.
 
+### Images
+
+`ax.image(z)` draws a 2-D array as equally sized pixels, like matplotlib's `imshow`:
+
+```python
+img = ax.image(z, extent=(0, 10, 0, 5), cmap="magma", vmin=0, vmax=1)
+img.cmap = "gray"       # a uniform write on the GPU, no re-upload
+img.z = next_frame      # re-uploads the values only
+```
+
+`z` is `(ny, nx)`. The default `origin="lower"` puts row 0 at the bottom with y pointing
+up; `origin="upper"` puts it at the top. Neither inverts the axis. The default extent puts
+pixel centres on integers. Colormaps: viridis, gray, plasma, magma, inferno, coolwarm.
+RGB(A) data, NaN-as-transparent and hover readout are not implemented yet, and an image
+larger than the GPU's texture limit is rejected with a message.
+Non-uniform grids will get their own `ax.heatmap`.
+
 ### Mutable artist handles
 
 Both `scatter()` and `plot()` return a handle that stays live. Assigning to it updates

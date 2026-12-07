@@ -4,6 +4,7 @@
 //! WebGL2 where WebGPU is unavailable).
 
 mod chrome;
+mod image;
 mod text;
 
 use bytemuck::{Pod, Zeroable};
@@ -11,6 +12,7 @@ use rustyplot_core::{Axes2d, Backend, LineStyle, Rect, Scene, ScatterSeries, Vie
 use wgpu::util::DeviceExt;
 
 use chrome::ChromeInstance;
+use image::{ImageGpu, ImagePipeline};
 use text::TextPipeline;
 
 #[derive(Debug)]
@@ -137,6 +139,7 @@ struct AxesGpu {
     /// changes neither: it's a pure translation, screen-space distances are
     /// unaffected).
     dash_phase_view: Option<(View2d, Rect)>,
+    images: Vec<ImageGpu>,
 }
 
 impl AxesGpu {
@@ -164,6 +167,7 @@ impl AxesGpu {
             line_instance_count: 0,
             line_instance_capacity: 0,
             dash_phase_view: None,
+            images: Vec::new(),
         }
     }
 }
@@ -218,6 +222,7 @@ pub struct Renderer {
     axes_gpu: Vec<AxesGpu>,
 
     line_pipeline: wgpu::RenderPipeline,
+    image: ImagePipeline,
     chrome_pipeline: wgpu::RenderPipeline,
     chrome_uniform_buffer: wgpu::Buffer,
     chrome_bind_group: wgpu::BindGroup,
@@ -335,6 +340,7 @@ impl Renderer {
         // Lines share the scatter pipeline's uniform bind group layout: both
         // read the same `Uniforms` (scale/offset/viewport) shape.
         let line_pipeline = Self::create_line_pipeline(&device, format, &scatter_bind_group_layout);
+        let image = ImagePipeline::new(&device, &queue, format, &scatter_bind_group_layout);
         let (chrome_pipeline, chrome_bind_group_layout) =
             Self::create_chrome_pipeline(&device, format);
 
@@ -375,6 +381,7 @@ impl Renderer {
             scatter_bind_group_layout,
             axes_gpu: Vec::new(),
             line_pipeline,
+            image,
             chrome_pipeline,
             chrome_uniform_buffer,
             chrome_bind_group,
@@ -643,6 +650,12 @@ impl Renderer {
         (pipeline, texture_bind_group_layout)
     }
 
+    /// Largest width or height an image can have, from the device's texture
+    /// limit. Data larger than this has to be reduced before upload.
+    pub fn max_image_dimension(&self) -> usize {
+        self.device.limits().max_texture_dimension_2d as usize
+    }
+
     pub fn size(&self) -> (u32, u32) {
         (self.config.width, self.config.height)
     }
@@ -668,6 +681,9 @@ impl Renderer {
         self.axes_gpu.truncate(scene.axes.len());
 
         for (axes, gpu) in scene.axes.iter().zip(self.axes_gpu.iter_mut()) {
+            self.image
+                .sync(&self.device, &self.queue, &mut gpu.images, axes.images());
+
             let total: usize = axes.scatters().map(ScatterSeries::len).sum();
             let mut instances: Vec<PointInstance> = Vec::with_capacity(total);
             for s in axes.scatters() {
@@ -1046,7 +1062,7 @@ impl Renderer {
             for (axes, gpu) in scene.axes.iter().zip(self.axes_gpu.iter()) {
                 let has_lines = gpu.line_instance_buffer.is_some() && gpu.line_instance_count > 0;
                 let has_points = gpu.instance_buffer.is_some() && gpu.instance_count > 0;
-                if !has_lines && !has_points {
+                if !has_lines && !has_points && gpu.images.is_empty() {
                     continue;
                 }
                 let (x, y, w, h) = self.scissor_rect(axes.rect);
@@ -1063,6 +1079,7 @@ impl Renderer {
                 );
                 pass.set_scissor_rect(x, y, w, h);
                 pass.set_bind_group(0, &gpu.bind_group, &[]);
+                self.image.draw(&mut pass, &gpu.images);
                 if let Some(buffer) = &gpu.line_instance_buffer
                     && gpu.line_instance_count > 0
                 {

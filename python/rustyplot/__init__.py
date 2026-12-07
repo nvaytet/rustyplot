@@ -9,7 +9,7 @@ fig
 
 from importlib import metadata as _metadata
 
-from ._artist import LineArtist, ScatterArtist
+from ._artist import ImageArtist, LineArtist, ScatterArtist
 from ._axes import Axes
 from ._figure import Figure, plot, scatter, subplots
 
@@ -23,6 +23,7 @@ except _metadata.PackageNotFoundError:
 __all__ = [
     "Axes",
     "Figure",
+    "ImageArtist",
     "LineArtist",
     "ScatterArtist",
     "plot",

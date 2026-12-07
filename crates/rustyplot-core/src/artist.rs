@@ -1,5 +1,6 @@
 //! The things an axes can draw, and the handle that names them.
 
+use crate::image::ImageSeries;
 use crate::scene::{LineSeries, ScatterSeries};
 use crate::view::{View2d, Viewport};
 
@@ -16,6 +17,7 @@ pub struct ArtistId(pub u32);
 pub enum Artist {
     Scatter(ScatterSeries),
     Line(LineSeries),
+    Image(ImageSeries),
 }
 
 impl Artist {
@@ -24,6 +26,7 @@ impl Artist {
         match self {
             Self::Scatter(s) => s.len(),
             Self::Line(l) => l.len(),
+            Self::Image(i) => i.nx * i.ny,
         }
     }
 
@@ -34,6 +37,10 @@ impl Artist {
         let (xs, ys) = match self {
             Self::Scatter(s) => (&s.x, &s.y),
             Self::Line(l) => (&l.x, &l.y),
+            Self::Image(i) => {
+                let (x, y) = i.bounds();
+                return (Some(x), Some(y));
+            }
         };
         (finite_range(xs), finite_range(ys))
     }
@@ -51,6 +58,7 @@ impl Artist {
         match self {
             Self::Scatter(s) => s.nearest(px, py, view, vp, max_px),
             Self::Line(l) => l.nearest(px, py, view, vp, max_px),
+            Self::Image(_) => None,
         }
     }
 
@@ -59,6 +67,7 @@ impl Artist {
         let (xs, ys) = match self {
             Self::Scatter(s) => (&s.x, &s.y),
             Self::Line(l) => (&l.x, &l.y),
+            Self::Image(_) => return None,
         };
         Some((*xs.get(index)?, *ys.get(index)?))
     }
@@ -68,6 +77,7 @@ impl Artist {
         match self {
             Self::Scatter(s) => s.validate(),
             Self::Line(l) => l.validate(),
+            Self::Image(i) => i.validate(),
         }
     }
 }
@@ -75,6 +85,12 @@ impl Artist {
 impl From<ScatterSeries> for Artist {
     fn from(s: ScatterSeries) -> Self {
         Self::Scatter(s)
+    }
+}
+
+impl From<ImageSeries> for Artist {
+    fn from(i: ImageSeries) -> Self {
+        Self::Image(i)
     }
 }
 

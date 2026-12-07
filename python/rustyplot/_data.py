@@ -36,6 +36,57 @@ def to_float32(data, name: str) -> np.ndarray:
     return np.ascontiguousarray(array, dtype=np.float32)
 
 
+# Mirrors `Colormap::ALL` in rustyplot-core; the renderer holds the tables.
+COLORMAPS = ("viridis", "gray", "plasma", "magma", "inferno", "coolwarm")
+ORIGINS = ("lower", "upper")
+
+
+def to_image(z) -> np.ndarray:
+    """Return a contiguous 2-D float32 copy of `z`, shape `(ny, nx)`."""
+    array = _as_array(z, "z")
+    if array.ndim == 3 and array.shape[2] in (3, 4):
+        raise ValueError(
+            f"`z` has shape {array.shape}, which looks like an RGB(A) image; only "
+            "scalar 2-D data is supported so far. Pass a single channel, "
+            "e.g. `z[..., 0]`."
+        )
+    if array.ndim != 2:
+        raise ValueError(f"`z` must be two-dimensional, got shape {array.shape}.")
+    if array.size == 0:
+        raise ValueError(f"`z` is empty (shape {array.shape}); there is nothing to plot.")
+    return np.ascontiguousarray(array, dtype=np.float32)
+
+
+def to_extent(extent, nx: int, ny: int) -> tuple[float, float, float, float]:
+    """Validate `(left, right, bottom, top)`, defaulting to pixel centres on integers."""
+    if extent is None:
+        return (-0.5, nx - 0.5, -0.5, ny - 0.5)
+    values = np.asarray(extent, dtype=np.float64).reshape(-1)
+    if values.size != 4 or not np.all(np.isfinite(values)):
+        raise ValueError("`extent` must be four finite numbers: (left, right, bottom, top).")
+    left, right, bottom, top = (float(v) for v in values)
+    if left >= right or bottom >= top:
+        raise ValueError(
+            f"`extent` must have left < right and bottom < top, got {(left, right, bottom, top)}. "
+            "To put row 0 at the top, pass `origin='upper'` rather than reversing the extent."
+        )
+    return (left, right, bottom, top)
+
+
+def check_choice(value: str, choices: tuple[str, ...], name: str) -> str:
+    if value not in choices:
+        raise ValueError(f"unknown {name} {value!r}; available: {', '.join(choices)}.")
+    return value
+
+
+def check_clim(vmin, vmax) -> tuple[float | None, float | None]:
+    vmin = None if vmin is None else float(vmin)
+    vmax = None if vmax is None else float(vmax)
+    if vmin is not None and vmax is not None and vmin >= vmax:
+        raise ValueError(f"`vmin` ({vmin}) must be less than `vmax` ({vmax}).")
+    return vmin, vmax
+
+
 def to_sizes(size, n: int) -> np.ndarray:
     """Broadcast a scalar or per-point size into a float32 array of length `n`."""
     if np.isscalar(size):

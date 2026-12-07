@@ -1,0 +1,444 @@
+//! GPU side of `ImageSeries`: the Z texture, the shared colormap table and the
+//! pipeline that draws one quad per image. See `image.wgsl`.
+
+use bytemuck::{Pod, Zeroable};
+use rustyplot_core::{ArtistId, ImageSeries, Origin};
+use wgpu::util::DeviceExt;
+
+/// Rows of 256 sRGBA bytes, in the order of `Colormap::ALL`. Regenerate with
+/// `tools/gen_colormaps.py`.
+const COLORMAPS: &[u8] = include_bytes!("colormaps.bin");
+const LUT_WIDTH: u32 = 256;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct ImageParams {
+    extent: [f32; 4],
+    clim: [f32; 2],
+    size: [u32; 2],
+    cmap: u32,
+    flip: u32,
+    _pad: [u32; 2],
+}
+
+impl ImageParams {
+    fn new(img: &ImageSeries) -> Self {
+        let (lo, hi) = img.clim();
+        Self {
+            extent: img.extent,
+            clim: [lo, hi],
+            size: [img.nx as u32, img.ny as u32],
+            cmap: img.cmap.index(),
+            flip: matches!(img.origin, Origin::Upper) as u32,
+            _pad: [0; 2],
+        }
+    }
+}
+
+/// One image's resources. The texture is reused across updates of the same
+/// shape, so an animated image costs a `write_texture`, not an allocation.
+pub(crate) struct ImageGpu {
+    id: ArtistId,
+    texture: wgpu::Texture,
+    params: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    size: (usize, usize),
+    /// What was last uploaded, to skip redundant work: `Renderer::upload`
+    /// runs on every artist change, not only this image's.
+    uploaded: ImageSeries,
+}
+
+pub(crate) struct ImagePipeline {
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    lut: wgpu::TextureView,
+}
+
+impl ImagePipeline {
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        format: wgpu::TextureFormat,
+        axes_layout: &wgpu::BindGroupLayout,
+    ) -> Self {
+        let unfilterable = |binding| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("image layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                unfilterable(1),
+                unfilterable(2),
+            ],
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("image shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("image.wgsl").into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("image pipeline layout"),
+            bind_group_layouts: &[Some(axes_layout), Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("image pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleStrip,
+                ..Default::default()
+            },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let rows = COLORMAPS.len() as u32 / (LUT_WIDTH * 4);
+        let lut = device
+            .create_texture_with_data(
+                queue,
+                &wgpu::TextureDescriptor {
+                    label: Some("colormap table"),
+                    size: wgpu::Extent3d {
+                        width: LUT_WIDTH,
+                        height: rows,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    // The table holds sRGB-encoded bytes. An sRGB target
+                    // encodes on write, so decode them on read to round-trip;
+                    // a plain target wants them as they are.
+                    format: if format.is_srgb() {
+                        wgpu::TextureFormat::Rgba8UnormSrgb
+                    } else {
+                        wgpu::TextureFormat::Rgba8Unorm
+                    },
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                },
+                wgpu::util::TextureDataOrder::LayerMajor,
+                COLORMAPS,
+            )
+            .create_view(&wgpu::TextureViewDescriptor::default());
+
+        Self { pipeline, layout, lut }
+    }
+
+    /// Bring `gpus` in line with the image artists of one axes.
+    pub(crate) fn sync<'a>(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        gpus: &mut Vec<ImageGpu>,
+        images: impl Iterator<Item = (ArtistId, &'a ImageSeries)>,
+    ) {
+        let mut old = std::mem::take(gpus);
+        for (id, img) in images {
+            let mut gpu = match old.iter().position(|g| g.id == id) {
+                Some(i) => old.swap_remove(i),
+                None => self.create(device, queue, id, img),
+            };
+            if gpu.uploaded != *img {
+                if gpu.size != (img.nx, img.ny) {
+                    gpu = self.create(device, queue, id, img);
+                } else {
+                    if gpu.uploaded.z != img.z {
+                        write_z(queue, &gpu.texture, img);
+                    }
+                    queue.write_buffer(&gpu.params, 0, bytemuck::bytes_of(&ImageParams::new(img)));
+                    gpu.uploaded = img.clone();
+                }
+            }
+            gpus.push(gpu);
+        }
+        // Whatever is left in `old` was removed; dropping it frees the textures.
+    }
+
+    fn create(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        id: ArtistId,
+        img: &ImageSeries,
+    ) -> ImageGpu {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("image values"),
+            size: wgpu::Extent3d {
+                width: img.nx as u32,
+                height: img.ny as u32,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R32Float,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        write_z(queue, &texture, img);
+        let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("image params"),
+            contents: bytemuck::bytes_of(&ImageParams::new(img)),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("image bind group"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: params.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&self.lut),
+                },
+            ],
+        });
+        ImageGpu {
+            id,
+            texture,
+            params,
+            bind_group,
+            size: (img.nx, img.ny),
+            uploaded: img.clone(),
+        }
+    }
+
+    /// Draw every image of one axes. The caller has set the axes' viewport,
+    /// scissor and bind group 0.
+    pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, gpus: &[ImageGpu]) {
+        if gpus.is_empty() {
+            return;
+        }
+        pass.set_pipeline(&self.pipeline);
+        for gpu in gpus {
+            pass.set_bind_group(1, &gpu.bind_group, &[]);
+            pass.draw(0..4, 0..1);
+        }
+    }
+}
+
+fn write_z(queue: &wgpu::Queue, texture: &wgpu::Texture, img: &ImageSeries) {
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        bytemuck::cast_slice(&img.z),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(img.nx as u32 * 4),
+            rows_per_image: Some(img.ny as u32),
+        },
+        wgpu::Extent3d {
+            width: img.nx as u32,
+            height: img.ny as u32,
+            depth_or_array_layers: 1,
+        },
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustyplot_core::{Colormap, View2d, Viewport};
+
+    /// Draws `img` over `view` into a `w x h` RGBA target and reads it back.
+    /// `None` when the machine has no adapter, so the test is skipped there.
+    fn render(img: &ImageSeries, view: View2d, w: u32, h: u32, format: wgpu::TextureFormat) -> Option<Vec<[u8; 4]>> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster_block(instance.request_adapter(&Default::default())).ok()?;
+        let (device, queue) = pollster_block(adapter.request_device(&Default::default())).ok()?;
+
+        let axes_layout = crate::uniform_bind_group_layout(&device, "test axes");
+        let pipeline = ImagePipeline::new(&device, &queue, format, &axes_layout);
+        let mut gpus = Vec::new();
+        pipeline.sync(&device, &queue, &mut gpus, [(ArtistId(0), img)].into_iter());
+
+        let uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytemuck::bytes_of(&crate::Uniforms::new(&view, Viewport::new(w as f32, h as f32))),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        let axes_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &axes_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() }],
+        });
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (w * h * 4) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let tview = target.create_view(&Default::default());
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: None,
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &tview,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 1.0, g: 0.0, b: 1.0, a: 1.0 }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_bind_group(0, &axes_group, &[]);
+            pipeline.draw(&mut pass, &gpus);
+        }
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &target,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(w * 4),
+                    rows_per_image: Some(h),
+                },
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        queue.submit([encoder.finish()]);
+        readback.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+        let data = readback.slice(..).get_mapped_range().ok()?;
+        Some(data.chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]]).collect())
+    }
+
+    fn pollster_block<F: std::future::Future>(f: F) -> F::Output {
+        use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+        fn noop(_: *const ()) {}
+        fn clone(_: *const ()) -> RawWaker {
+            RawWaker::new(std::ptr::null(), &VTABLE)
+        }
+        static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
+        let waker = unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) };
+        let mut cx = Context::from_waker(&waker);
+        let mut f = Box::pin(f);
+        loop {
+            if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+                return v;
+            }
+        }
+    }
+
+    fn lut(cmap: Colormap, t: usize) -> [u8; 4] {
+        let o = (cmap.index() as usize * 256 + t) * 4;
+        COLORMAPS[o..o + 4].try_into().unwrap()
+    }
+
+    fn close(a: [u8; 4], b: [u8; 4]) -> bool {
+        a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 2)
+    }
+
+    // 2 columns x 2 rows, values 0,1 / 2,3; view = extent, so each pixel
+    // quadrant is one data cell. Row 0 of the *image* is the lowest value row.
+    fn quadrants(img: &ImageSeries, format: wgpu::TextureFormat) -> Option<[[u8; 4]; 4]> {
+        let (w, h) = (64, 64);
+        let px = render(img, View2d::new(0.0, 2.0, 0.0, 2.0), w, h, format)?;
+        let at = |x: u32, y: u32| px[(y * w + x) as usize];
+        // [top-left, top-right, bottom-left, bottom-right]; pixel y grows down.
+        Some([at(16, 16), at(48, 16), at(16, 48), at(48, 48)])
+    }
+
+    #[test]
+    fn origin_decides_which_row_is_drawn_at_the_top() {
+        let mut img = ImageSeries::new(vec![0.0, 1.0, 2.0, 3.0], 2, 2);
+        img.extent = [0.0, 2.0, 0.0, 2.0];
+        let Some(lower) = quadrants(&img, wgpu::TextureFormat::Rgba8Unorm) else {
+            eprintln!("no GPU adapter; skipping");
+            return;
+        };
+        let c = |v: usize| lut(Colormap::Viridis, v * 255 / 3);
+        // Row 0 (values 0, 1) at the bottom.
+        assert!(close(lower[2], c(0)) && close(lower[3], c(1)), "{lower:?}");
+        assert!(close(lower[0], c(2)) && close(lower[1], c(3)), "{lower:?}");
+
+        img.origin = Origin::Upper;
+        let upper = quadrants(&img, wgpu::TextureFormat::Rgba8Unorm).unwrap();
+        assert!(close(upper[0], c(0)) && close(upper[1], c(1)), "{upper:?}");
+        assert!(close(upper[2], c(2)) && close(upper[3], c(3)), "{upper:?}");
+    }
+
+    #[test]
+    fn colour_limits_and_colormap_apply_in_the_shader() {
+        let mut img = ImageSeries::new(vec![0.0, 1.0, 2.0, 3.0], 2, 2);
+        img.extent = [0.0, 2.0, 0.0, 2.0];
+        img.cmap = Colormap::Gray;
+        img.vmin = Some(1.0);
+        img.vmax = Some(2.0);
+        let Some(q) = quadrants(&img, wgpu::TextureFormat::Rgba8UnormSrgb) else {
+            return;
+        };
+        // 0 clamps to the bottom of the map, 1 is its start, 2 and 3 clamp to the top.
+        assert!(close(q[2], lut(Colormap::Gray, 0)), "{q:?}");
+        assert!(close(q[3], lut(Colormap::Gray, 0)), "{q:?}");
+        assert!(close(q[0], lut(Colormap::Gray, 255)), "{q:?}");
+        assert!(close(q[1], lut(Colormap::Gray, 255)), "{q:?}");
+    }
+}

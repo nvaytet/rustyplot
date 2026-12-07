@@ -183,6 +183,20 @@ async function render({ model, el }) {
                 p.marker,
                 p.marker_size
             );
+        } else if (spec.kind === "image") {
+            const p = spec.props;
+            plot.set_image(
+                spec.axes,
+                spec.id,
+                asFloat32(b.z),
+                p.ny,
+                p.nx,
+                Float32Array.from(p.extent),
+                p.origin,
+                p.cmap,
+                p.vmin ?? undefined,
+                p.vmax ?? undefined
+            );
         } else {
             throw new Error(`unknown artist kind ${JSON.stringify(spec.kind)}`);
         }

@@ -20,6 +20,7 @@ pub enum SeriesError {
         expected: usize,
         found: usize,
     },
+    InvalidImage(String),
 }
 
 impl core::fmt::Display for SeriesError {
@@ -33,6 +34,7 @@ impl core::fmt::Display for SeriesError {
                 f,
                 "`{field}` has {found} elements but `x` has {expected}; all series arrays must be the same length"
             ),
+            Self::InvalidImage(msg) => f.write_str(msg),
         }
     }
 }

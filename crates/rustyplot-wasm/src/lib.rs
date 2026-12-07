@@ -6,7 +6,7 @@
 #![cfg(target_arch = "wasm32")]
 
 use rustyplot_core::{
-    Artist, ArtistId, Backend, Interaction, Line, LineSeries, LineStyle, Marker, MarkerStyle,
+    Artist, ArtistId, Backend, Colormap, ImageSeries, Interaction, Origin, Line, LineSeries, LineStyle, Marker, MarkerStyle,
     Scene, ScatterSeries, View2d, Viewport,
 };
 use wasm_bindgen::prelude::*;
@@ -192,6 +192,64 @@ impl Plot {
                 color: [color[0], color[1], color[2], color[3]],
                 line,
                 marker,
+            }),
+        )
+    }
+
+    /// Insert or replace the image artist `id` in one axes. `z` is `ny * nx`
+    /// row-major values; `extent` is `[left, right, bottom, top]`; `origin`
+    /// is `"lower"` or `"upper"`. `vmin`/`vmax` of `None` follow the data.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_image(
+        &mut self,
+        axes: usize,
+        id: u32,
+        z: &[f32],
+        ny: usize,
+        nx: usize,
+        extent: &[f32],
+        origin: &str,
+        cmap: &str,
+        vmin: Option<f32>,
+        vmax: Option<f32>,
+    ) -> Result<(), JsError> {
+        let origin = match origin {
+            "lower" => Origin::Lower,
+            "upper" => Origin::Upper,
+            other => {
+                return Err(JsError::new(&format!(
+                    "origin must be \"lower\" or \"upper\", got {other:?}"
+                )));
+            }
+        };
+        let cmap = Colormap::from_name(cmap).ok_or_else(|| {
+            JsError::new(&format!(
+                "unknown colormap {cmap:?}; available: {}",
+                Colormap::names()
+            ))
+        })?;
+        let extent: [f32; 4] = extent
+            .try_into()
+            .map_err(|_| JsError::new("extent must have 4 elements"))?;
+        let max = self.renderer.max_image_dimension();
+        if nx > max || ny > max {
+            return Err(JsError::new(&format!(
+                "a {ny} x {nx} image exceeds this GPU's texture limit of {max} pixels per side; \
+                 reduce it first, for example by block-averaging with z.reshape(...).mean(...)"
+            )));
+        }
+        self.set_artist(
+            axes,
+            id,
+            Artist::Image(ImageSeries {
+                z: z.to_vec(),
+                nx,
+                ny,
+                extent,
+                origin,
+                cmap,
+                vmin,
+                vmax,
             }),
         )
     }

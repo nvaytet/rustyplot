@@ -4,6 +4,7 @@
 //! grid, not a rewrite of the plot area.
 
 use crate::artist::{Artist, ArtistId};
+use crate::image::ImageSeries;
 use crate::scene::{LineSeries, ScatterSeries};
 use crate::ticks::nice_ticks;
 use crate::view::{Rect, View2d};
@@ -122,6 +123,13 @@ impl Axes2d {
         })
     }
 
+    pub fn images(&self) -> impl Iterator<Item = (ArtistId, &ImageSeries)> {
+        self.artists.iter().filter_map(|(id, a)| match a {
+            Artist::Image(i) => Some((*id, i)),
+            _ => None,
+        })
+    }
+
     pub fn point_count(&self) -> usize {
         self.artists.iter().map(|(_, a)| a.point_count()).sum()
     }
@@ -147,7 +155,26 @@ impl Axes2d {
         }
         let (x0, x1) = x.unwrap_or((0.0, 1.0));
         let (y0, y1) = y.unwrap_or((0.0, 1.0));
-        self.view = View2d::from_points(&[x0, x1], &[y0, y1], margin);
+
+        // An image edge is "sticky": padding there would show a blank strip
+        // around a picture that should fill the axes. Only edges that an image
+        // defines are held; padding stays on edges set by other artists.
+        let mut sticky = [false; 4];
+        for (_, img) in self.images() {
+            let ((ix0, ix1), (iy0, iy1)) = img.bounds();
+            sticky[0] |= ix0 == x0;
+            sticky[1] |= ix1 == x1;
+            sticky[2] |= iy0 == y0;
+            sticky[3] |= iy1 == y1;
+        }
+        let (px, py) = ((x1 - x0) * margin, (y1 - y0) * margin);
+        let pad = |held: bool, p: f32| if held { 0.0 } else { p };
+        self.view = View2d::new(
+            x0 - pad(sticky[0], px),
+            x1 + pad(sticky[1], px),
+            y0 - pad(sticky[2], py),
+            y1 + pad(sticky[3], py),
+        );
     }
 
     /// X tick positions and labels for the current view.
@@ -347,5 +374,21 @@ mod tests {
         axes.autoscale(0.0);
         assert_eq!((axes.view.x_min, axes.view.x_max), (2.0, 5.0));
         assert_eq!((axes.view.y_min, axes.view.y_max), (0.0, 1.0));
+    }
+
+    #[test]
+    fn autoscale_holds_image_edges_but_pads_other_artists() {
+        let mut axes = Axes2d::default();
+        axes.push(ImageSeries::new(vec![0.0; 6], 3, 2));
+        axes.autoscale(0.05);
+        assert_eq!((axes.view.x_min, axes.view.x_max), (-0.5, 2.5));
+        assert_eq!((axes.view.y_min, axes.view.y_max), (-0.5, 1.5));
+
+        // A scatter sticking out of the image pads only the sides it defines.
+        axes.push(ScatterSeries::new(vec![5.5], vec![0.0], 1.0, [0.0; 4]));
+        axes.autoscale(0.1);
+        assert_eq!(axes.view.x_min, -0.5);
+        assert!((axes.view.x_max - 6.1).abs() < 1e-5, "{}", axes.view.x_max);
+        assert_eq!((axes.view.y_min, axes.view.y_max), (-0.5, 1.5));
     }
 }
