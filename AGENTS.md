@@ -112,8 +112,8 @@ reaching Python, running both natively and in JupyterLab. 1M points interactive.
 **Phase 1 — 2D primitives.** The retained, backend-agnostic draw list in core, plus a
 serde scene-delta protocol for Python→wasm sync. `Axes2d` and figure layout land here,
 not later: a scene is a grid of axes from the start, since retrofitting multiple
-viewports onto a single-view core is far more invasive than building it in. Lines, and
-`heatmap` for images and meshes (see [Heatmap design](#heatmap-design)). Axes
+viewports onto a single-view core is far more invasive than building it in. Lines, `image` for uniform grids
+(done) and `heatmap` for non-regular grids (see [Image and heatmap design](#image-and-heatmap-design)). Axes
 decorations, ticks, tick formatting, titles, legend and colorbar, with text via
 `glyphon`.
 
@@ -152,8 +152,8 @@ pts.color = "red"
 Adopted from matplotlib:
 
 - `Figure` owns a grid of `Axes`; `rp.subplots()` returns `(fig, ax)`.
-- Artists are created by methods on an `Axes` (`scatter`, `plot`, `pcolormesh`,
-  `imshow`) and returned as handles that stay mutable.
+- Artists are created by methods on an `Axes` (`scatter`, `plot`, `image`,
+  `heatmap`) and returned as handles that stay mutable.
 - Familiar names for familiar things. No gratuitous renaming.
 
 Rejected from matplotlib:
@@ -202,14 +202,30 @@ window and the notebook lay out identically.
 A matplotlib compatibility shim (accepting `set_xlim` and friends) may come later to ease
 migration. It is not a design goal, and nothing in the core should bend to accommodate it.
 
-## Heatmap design
+## Image and heatmap design
 
-One method, `heatmap`, replaces matplotlib's `imshow`/`pcolormesh` split. It dispatches
-on the shape of its arguments: `Z` alone is a uniform grid, 1D `x`/`y` are rectilinear,
-2D `X`/`Y` are curvilinear. The split is an implementation detail users should not have
-to know about, so it is not in the API.
+Two methods, mirroring matplotlib's `imshow`/`pcolormesh` split, with clearer names:
 
-### Unify on `locate()`, not on the data layout
+- **`ax.image(z, extent=, origin=, cmap=, vmin=, vmax=)`** — equally sized pixels on a
+  uniform grid. Built. Keywords follow `imshow`, except `origin` defaults to `"lower"`
+  and neither value inverts the y axis. Autoscale holds the image's edges with no margin.
+- **`ax.heatmap(...)`** — a scalar on a non-regular grid: 1D `x`/`y` edges or centres
+  (rectilinear), then 2D `X`/`Y` (curvilinear). Not built yet.
+
+An earlier plan had a single `heatmap` dispatching on argument shape. We decided against
+it: uniform and non-uniform grids differ in what the user means (a raster with an extent
+versus coordinates), in `origin`/`extent` semantics, and in which features make sense
+(RGB(A) belongs to `image` only). Each method is simple and honest about its inputs.
+The *renderer* may still share machinery between them, which is what the rest of this
+section is about; that is an internal choice and not visible in the API.
+
+### Where the two meet: `locate()`
+
+`image` is built with its own pipeline and an inline affine lookup (one quad, Z in an
+`R32Float` texture, colormap LUT, `vmin`/`vmax`/`origin` as uniforms; non-finite values
+are transparent). `heatmap` will need a different "which cell is this pixel in?", so
+whether it extends that pipeline with a swappable `locate` or gets its own is open; keep
+the shared tail (fetch, colormap, write) in one place either way.
 
 Every variant has the same fragment tail: fetch the value for a cell, map it through the
 colormap, write it. The only thing that differs is answering "which cell is this pixel
@@ -221,7 +237,7 @@ fn locate(world: vec2f) -> vec2u
 
 | `locate` variant | Cost | Covers |
 | --- | --- | --- |
-| affine | O(1) | uniform grids, plain images |
+| affine | O(1) | uniform grids, plain images (`image`, built) |
 | analytic (log, and similar) | O(1) | log-spaced grids |
 | binary search over edge textures | O(log n), 12 steps at 4096 | arbitrary rectilinear |
 | 2D index texture (precomputed inverse map) | O(1), resolution-approximate | curvilinear |
@@ -289,7 +305,7 @@ never a per-vertex colour, for the same reason.
 
 ### Changing coordinates does not recreate the artist
 
-`image.x = non_uniform_x` may move the renderer from the affine path to the binary-search
+For `heatmap`, `heatmap.x = new_x` may move the renderer from the affine path to the binary-search
 one. The `ArtistId`, its place in the draw list and the Python handle are unaffected;
 which pipeline satisfies a draw-list entry is renderer-internal, and forcing a
 recreate would leak backend detail into the API.
@@ -356,9 +372,9 @@ changes, with a reducer you control — not as per-frame rendering.
 
 ### Undecided
 
-- **RGB(A) input.** `(ny, nx, 3|4)` needs no colormap, `vmin`/`vmax` or colorbar, and
-  `heatmap` is a poor name for it. Either keep `heatmap` scalar-only and add `image`, or
-  find a name covering both.
+- **RGB(A) input.** `(ny, nx, 3|4)` needs no colormap, `vmin`/`vmax` or colorbar. With the
+  split settled, it goes to `image` (as in `imshow`); `heatmap` stays scalar-only. Not
+  built: `image` currently rejects it with a message saying so.
 - **NaN and masked cells.** Trivial to make transparent in the shader, painful to retrofit
   into the colormap path later. The scientific target argues for designing it in now.
 - **Curvilinear: exact or approximate.** Instanced quads are exact at any zoom; a
