@@ -6,8 +6,8 @@
 #![cfg(target_arch = "wasm32")]
 
 use rustyplot_core::{
-    Backend, Interaction, Line, LineSeries, LineStyle, Marker, MarkerStyle, Scene, ScatterSeries,
-    View2d, Viewport,
+    Artist, ArtistId, Backend, Interaction, Line, LineSeries, LineStyle, Marker, MarkerStyle,
+    Scene, ScatterSeries, View2d, Viewport,
 };
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
@@ -34,6 +34,17 @@ fn axes_index(scene: &Scene, axes: usize) -> Result<usize, JsError> {
         )));
     }
     Ok(axes)
+}
+
+impl Plot {
+    fn set_artist(&mut self, axes: usize, id: u32, artist: Artist) -> Result<(), JsError> {
+        let idx = axes_index(&self.scene, axes)?;
+        artist.validate().map_err(|e| JsError::new(&e.to_string()))?;
+        self.scene.axes[idx].set_artist(ArtistId(id), artist);
+        self.revision += 1;
+        self.renderer.upload(&self.scene, self.revision);
+        Ok(())
+    }
 }
 
 #[wasm_bindgen]
@@ -87,16 +98,18 @@ impl Plot {
         })
     }
 
-    /// Replace one axes' scatter data. `color` is a flat RGBA array of length `4 * n`.
+    /// Insert or replace the scatter artist `id` in one axes. `color` is a
+    /// flat RGBA array of length `4 * n`. Replacing keeps the artist's draw
+    /// order; the view is never touched (call `autoscale` for that).
     pub fn set_scatter(
         &mut self,
         axes: usize,
+        id: u32,
         x: &[f32],
         y: &[f32],
         size: &[f32],
         color: &[f32],
     ) -> Result<(), JsError> {
-        let idx = axes_index(&self.scene, axes)?;
         let n = x.len();
         if y.len() != n || size.len() != n || color.len() != 4 * n {
             return Err(JsError::new(&format!(
@@ -107,40 +120,27 @@ impl Plot {
                 4 * n
             )));
         }
-
-        let series = ScatterSeries {
-            x: x.to_vec(),
-            y: y.to_vec(),
-            size: size.to_vec(),
-            color: color.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect(),
-        };
-        series.validate().map_err(|e| JsError::new(&e.to_string()))?;
-
-        self.scene.axes[idx].scatter = vec![series];
-        self.revision += 1;
-        self.renderer.upload(&self.scene, self.revision);
-        Ok(())
+        self.set_artist(
+            axes,
+            id,
+            Artist::Scatter(ScatterSeries {
+                x: x.to_vec(),
+                y: y.to_vec(),
+                size: size.to_vec(),
+                color: color.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect(),
+            }),
+        )
     }
 
-    /// Remove every line artist from one axes (scatter is unaffected).
-    /// There is no per-line removal API in v1: `plot()` calls only append,
-    /// so a full rebuild starts by clearing everything.
-    pub fn clear_lines(&mut self, axes: usize) -> Result<(), JsError> {
-        let idx = axes_index(&self.scene, axes)?;
-        self.scene.axes[idx].lines.clear();
-        self.revision += 1;
-        self.renderer.upload(&self.scene, self.revision);
-        Ok(())
-    }
-
-    /// Append one line artist to an axes. `color` is a flat RGBA array of
-    /// length 4. `line_style` is `""` for no line, `"solid"` or `"dashed"`.
-    /// `marker` is `""` for no marker or `"o"` for a circle. At least one of
-    /// `line_style`/`marker` should be non-empty for anything to be visible.
+    /// Insert or replace the line artist `id` in one axes. `color` is one
+    /// RGBA colour (4 elements). `line_style` is `""` for no line, `"solid"`
+    /// or `"dashed"`; `marker` is `""` for none or `"o"` for a circle. At
+    /// least one of the two should be non-empty for anything to be visible.
     #[allow(clippy::too_many_arguments)]
-    pub fn add_line(
+    pub fn set_line(
         &mut self,
         axes: usize,
+        id: u32,
         x: &[f32],
         y: &[f32],
         color: &[f32],
@@ -149,14 +149,6 @@ impl Plot {
         marker: &str,
         marker_size: f32,
     ) -> Result<(), JsError> {
-        let idx = axes_index(&self.scene, axes)?;
-        let n = x.len();
-        if y.len() != n {
-            return Err(JsError::new(&format!(
-                "inconsistent array lengths: x={n}, y={} (expected equal lengths)",
-                y.len()
-            )));
-        }
         if color.len() != 4 {
             return Err(JsError::new(&format!(
                 "`color` has {} elements but a line takes a single RGBA colour (4 elements)",
@@ -191,62 +183,27 @@ impl Plot {
                 )));
             }
         };
-
-        let series = LineSeries {
-            x: x.to_vec(),
-            y: y.to_vec(),
-            color: [color[0], color[1], color[2], color[3]],
-            line,
-            marker,
-        };
-        series.validate().map_err(|e| JsError::new(&e.to_string()))?;
-
-        self.scene.axes[idx].lines.push(series);
-        self.revision += 1;
-        self.renderer.upload(&self.scene, self.revision);
-        Ok(())
+        self.set_artist(
+            axes,
+            id,
+            Artist::Line(LineSeries {
+                x: x.to_vec(),
+                y: y.to_vec(),
+                color: [color[0], color[1], color[2], color[3]],
+                line,
+                marker,
+            }),
+        )
     }
 
-    /// Replace the x/y data of one existing line, identified by its index
-    /// *within* `axes` (the order `add_line` appended them in), leaving its
-    /// colour, width, style and marker untouched.
-    ///
-    /// Separate from `clear_lines` + `add_line` because updating data is
-    /// expected to happen in a hot loop (a slider driving an animation),
-    /// where rebuilding every line in the figure per update -- and
-    /// re-specifying style that has not changed -- would be wasteful. The
-    /// view is deliberately left alone: an update redraws the same axes the
-    /// user is already looking at, it does not reframe it, matching
-    /// matplotlib's `set_data`.
-    pub fn set_line_data(
-        &mut self,
-        axes: usize,
-        line: usize,
-        x: &[f32],
-        y: &[f32],
-    ) -> Result<(), JsError> {
+    /// Remove an artist. Unknown ids are ignored, so a removal that races
+    /// with a replay of the same state is harmless.
+    pub fn remove_artist(&mut self, axes: usize, id: u32) -> Result<(), JsError> {
         let idx = axes_index(&self.scene, axes)?;
-        let lines = &mut self.scene.axes[idx].lines;
-        if line >= lines.len() {
-            return Err(JsError::new(&format!(
-                "line index {line} out of range (axes {axes} has {} lines)",
-                lines.len()
-            )));
+        if self.scene.axes[idx].remove_artist(ArtistId(id)) {
+            self.revision += 1;
+            self.renderer.upload(&self.scene, self.revision);
         }
-        if x.len() != y.len() {
-            return Err(JsError::new(&format!(
-                "inconsistent array lengths: x={}, y={} (expected equal lengths)",
-                x.len(),
-                y.len()
-            )));
-        }
-        lines[line].x = x.to_vec();
-        lines[line].y = y.to_vec();
-        lines[line]
-            .validate()
-            .map_err(|e| JsError::new(&e.to_string()))?;
-        self.revision += 1;
-        self.renderer.upload(&self.scene, self.revision);
         Ok(())
     }
 
@@ -351,12 +308,12 @@ impl Plot {
         Ok(())
     }
 
-    /// Hit test, returning `[axes, series, index, x, y, distance_px]` or `undefined`.
+    /// Hit test, returning `[axes, artist_id, index, x, y, distance_px]` or `undefined`.
     pub fn pick(&self, px: f32, py: f32) -> Option<Box<[f64]>> {
         self.interaction.pick(px, py, &self.scene).map(|h| {
             Box::new([
                 h.axes as f64,
-                h.series as f64,
+                h.artist.0 as f64,
                 h.index as f64,
                 h.x as f64,
                 h.y as f64,

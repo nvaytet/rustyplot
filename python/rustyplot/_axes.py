@@ -58,6 +58,8 @@ class Axes:
     def scatter(self, x, y, size: float = 6.0, color=None) -> ScatterArtist:
         """Draw points at `x`, `y` with the given pixel `size` and RGBA `color`.
 
+        Each call *adds* a new scatter artist to this axes, as in matplotlib.
+
         Returns a handle whose data stays mutable:
 
         >>> pts = ax.scatter(x, y)
@@ -69,32 +71,24 @@ class Axes:
             raise ValueError(f"`x` has {xs.size} elements but `y` has {ys.size}.")
         sizes = to_sizes(size, xs.size)
         colors = to_colors(color, xs.size)
-
-        fig = self._figure
-        fig._scatter_style[self._index] = (size, color)
-        with fig.hold_sync():
-            fig._x = self._replaced(fig._x, xs.tobytes())
-            fig._y = self._replaced(fig._y, ys.tobytes())
-            fig._size = self._replaced(fig._size, sizes.tobytes())
-            fig._color = self._replaced(fig._color, colors.tobytes())
-            dirty = list(fig._dirty_axes)
-            if self._index not in dirty:
-                dirty.append(self._index)
-            fig._dirty_axes = dirty
-            fig._revision += 1
-            # A fresh `scatter()` always reframes the axes to fit the new
-            # data (the frontend autoscales on every push): clear any
-            # explicit xlim/ylim so that autoscaled range isn't immediately
-            # discarded in favour of limits meant for the old data.
-            fig._view_explicit = self._replaced(fig._view_explicit, False)
-        return ScatterArtist(fig, self._index)
+        artist_id = self._figure._add_artist(
+            self._index,
+            "scatter",
+            {},
+            {
+                "x": xs.tobytes(),
+                "y": ys.tobytes(),
+                "size": sizes.tobytes(),
+                "color": colors.tobytes(),
+            },
+        )
+        return ScatterArtist(self._figure, artist_id, size, color)
 
     def plot(self, x, y, line: dict | None = None, marker: dict | None = None, color=None) -> LineArtist:
         """Draw a polyline through `x`, `y`.
 
-        Unlike [`scatter`][rustyplot.Axes.scatter], each call to `plot()`
-        *adds* a new line artist to this axes rather than replacing the
-        previous one -- draw several lines with several calls.
+        Each call adds a new line artist to this axes -- draw several lines
+        with several calls.
 
         `line` controls the stroke: `{"style": "solid"|"dashed", "width": 2,
         "color": ...}`. `marker` controls the per-point marker: `{"style": "o",
@@ -120,22 +114,18 @@ class Axes:
             )
         colors = to_colors(line_color if line_color is not None else color, 1)
 
-        fig = self._figure
-        with fig.hold_sync():
-            fig._line_axes = [*fig._line_axes, self._index]
-            fig._line_x = [*fig._line_x, xs.tobytes()]
-            fig._line_y = [*fig._line_y, ys.tobytes()]
-            fig._line_color = [*fig._line_color, colors.tobytes()]
-            fig._line_width = [*fig._line_width, width]
-            fig._line_style = [*fig._line_style, style]
-            fig._line_marker = [*fig._line_marker, marker_style]
-            fig._line_marker_size = [*fig._line_marker_size, marker_size]
-            fig._lines_revision += 1
-            # Matches `scatter()`: a fresh call reframes the axes to fit the
-            # new data, so any explicit xlim/ylim meant for the old data is
-            # cleared rather than immediately overriding the autoscale.
-            fig._view_explicit = self._replaced(fig._view_explicit, False)
-        return LineArtist(fig, len(fig._line_axes) - 1)
+        artist_id = self._figure._add_artist(
+            self._index,
+            "line",
+            {
+                "width": width,
+                "style": style,
+                "marker": marker_style,
+                "marker_size": marker_size,
+            },
+            {"x": xs.tobytes(), "y": ys.tobytes(), "color": colors.tobytes()},
+        )
+        return LineArtist(self._figure, artist_id)
 
     def _replaced(self, values: list, new_value) -> list:
         """A copy of `values` with this axes' entry replaced.

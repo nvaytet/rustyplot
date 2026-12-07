@@ -331,11 +331,9 @@ mod tests {
         let mut scene = Scene::new();
         scene
             .primary_mut()
-            .scatter
             .push(ScatterSeries::new(vec![0.0], vec![0.0], 1.0, [0.0; 4]));
         scene
             .primary_mut()
-            .scatter
             .push(ScatterSeries::new(vec![10.0], vec![4.0], 1.0, [0.0; 4]));
         scene.autoscale(0.0);
         let view = scene.primary().view;

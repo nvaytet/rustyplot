@@ -79,16 +79,17 @@ ax.plot(t, raw, line={"style": "dashed", "width": 1.0}, color="#999999")
 ax.plot(t, fitted, line={"style": "solid", "width": 2.0}, marker={"style": "o", "size": 4})
 ```
 
-`scatter()` differs: an axes holds a single scatter series, so a second call replaces it.
+`scatter()` behaves the same way: every call adds a new scatter artist.
 
 ### Mutable artist handles
 
 Both `scatter()` and `plot()` return a handle that stays live. Assigning to it updates
-the existing GPU buffers in place instead of rebuilding the plot:
+that one artist in place instead of rebuilding the plot, and `handle.remove()` takes it off
+the axes:
 
 ```python
 pts = ax.scatter(x, y)
-pts.y = np.sin(x)                   # redraws without re-sending x
+pts.y = np.sin(x)                   # updates in place, no reframing of the axes
 pts.set(color="#ff0000", size=10)   # several changes, one sync
 ```
 
@@ -117,7 +118,7 @@ def report(event):
 ```
 
 The event gives the axes clicked and the data coordinates under the cursor, plus the
-index of the nearest point when one was hit.
+index of the nearest point when one was hit, plus `artist` (an id) for the artist it belongs to.
 
 ## Layout
 

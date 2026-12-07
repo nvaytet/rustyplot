@@ -4,12 +4,14 @@
 //! about GPUs, windows or Python, which is what allows a second [`Backend`]
 //! (an SVG writer, say) to be added without touching this crate.
 
+pub mod artist;
 pub mod axes;
 pub mod interaction;
 pub mod scene;
 pub mod ticks;
 pub mod view;
 
+pub use artist::{Artist, ArtistId};
 pub use axes::Axes2d;
 pub use interaction::{Interaction, InteractionMode, PickHit};
 pub use scene::{Line, LineSeries, LineStyle, Marker, MarkerStyle, Scene, ScatterSeries, SeriesError};

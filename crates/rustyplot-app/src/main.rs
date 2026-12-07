@@ -89,7 +89,7 @@ impl ApplicationHandler for App {
 
         let mut scene = Scene::new();
         let started = std::time::Instant::now();
-        scene.primary_mut().scatter.push(demo_series(self.points));
+        scene.primary_mut().push(demo_series(self.points));
         log::info!(
             "generated {} points in {:?}",
             self.points,

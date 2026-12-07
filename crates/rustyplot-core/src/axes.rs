@@ -3,6 +3,7 @@
 //! start (see `AGENTS.md`), so adding a second subplot later is just a bigger
 //! grid, not a rewrite of the plot area.
 
+use crate::artist::{Artist, ArtistId};
 use crate::scene::{LineSeries, ScatterSeries};
 use crate::ticks::nice_ticks;
 use crate::view::{Rect, View2d};
@@ -36,8 +37,11 @@ fn line_height(font_size: f32) -> f32 {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Axes2d {
     pub view: View2d,
-    pub scatter: Vec<ScatterSeries>,
-    pub lines: Vec<LineSeries>,
+    /// The draw list, in draw order. Mutate through [`Axes2d::push`],
+    /// [`Axes2d::set_artist`] and [`Axes2d::remove_artist`].
+    pub artists: Vec<(ArtistId, Artist)>,
+    /// The next id [`Axes2d::push`] will hand out; only ever grows.
+    pub next_id: u32,
     pub title: String,
     pub xlabel: String,
     pub ylabel: String,
@@ -49,8 +53,8 @@ impl Default for Axes2d {
     fn default() -> Self {
         Self {
             view: View2d::default(),
-            scatter: Vec::new(),
-            lines: Vec::new(),
+            artists: Vec::new(),
+            next_id: 0,
             title: String::new(),
             xlabel: String::new(),
             ylabel: String::new(),
@@ -60,26 +64,90 @@ impl Default for Axes2d {
 }
 
 impl Axes2d {
-    pub fn point_count(&self) -> usize {
-        self.scatter.iter().map(ScatterSeries::len).sum::<usize>()
-            + self.lines.iter().map(LineSeries::len).sum::<usize>()
+    /// Append an artist under a fresh id.
+    pub fn push(&mut self, artist: impl Into<Artist>) -> ArtistId {
+        let id = ArtistId(self.next_id);
+        self.next_id += 1;
+        self.artists.push((id, artist.into()));
+        id
     }
 
-    /// Fit the view to all series in this axes.
+    /// Insert `artist` under `id`, replacing the previous artist with that id
+    /// in place (keeping its draw order) or appending if the id is new.
+    /// Returns `true` if the id was new.
+    pub fn set_artist(&mut self, id: ArtistId, artist: impl Into<Artist>) -> bool {
+        self.next_id = self.next_id.max(id.0 + 1);
+        let artist = artist.into();
+        match self.artists.iter_mut().find(|(i, _)| *i == id) {
+            Some((_, slot)) => {
+                *slot = artist;
+                false
+            }
+            None => {
+                self.artists.push((id, artist));
+                true
+            }
+        }
+    }
+
+    pub fn artist(&self, id: ArtistId) -> Option<&Artist> {
+        self.artists.iter().find(|(i, _)| *i == id).map(|(_, a)| a)
+    }
+
+    pub fn artist_mut(&mut self, id: ArtistId) -> Option<&mut Artist> {
+        self.artists
+            .iter_mut()
+            .find(|(i, _)| *i == id)
+            .map(|(_, a)| a)
+    }
+
+    /// Remove an artist, returning whether it existed.
+    pub fn remove_artist(&mut self, id: ArtistId) -> bool {
+        let before = self.artists.len();
+        self.artists.retain(|(i, _)| *i != id);
+        self.artists.len() != before
+    }
+
+    pub fn scatters(&self) -> impl Iterator<Item = &ScatterSeries> {
+        self.artists.iter().filter_map(|(_, a)| match a {
+            Artist::Scatter(s) => Some(s),
+            _ => None,
+        })
+    }
+
+    pub fn lines(&self) -> impl Iterator<Item = &LineSeries> {
+        self.artists.iter().filter_map(|(_, a)| match a {
+            Artist::Line(l) => Some(l),
+            _ => None,
+        })
+    }
+
+    pub fn point_count(&self) -> usize {
+        self.artists.iter().map(|(_, a)| a.point_count()).sum()
+    }
+
+    /// Fit the view to every artist in this axes. Leaves the view alone when
+    /// there are no points at all; an axis with points but no finite value
+    /// falls back to `0..1`.
     pub fn autoscale(&mut self, margin: f32) {
-        let mut x: Vec<f32> = Vec::new();
-        let mut y: Vec<f32> = Vec::new();
-        for s in &self.scatter {
-            x.extend_from_slice(&s.x);
-            y.extend_from_slice(&s.y);
+        if self.point_count() == 0 {
+            return;
         }
-        for l in &self.lines {
-            x.extend_from_slice(&l.x);
-            y.extend_from_slice(&l.y);
+        let mut x: Option<(f32, f32)> = None;
+        let mut y: Option<(f32, f32)> = None;
+        let merge = |acc: &mut Option<(f32, f32)>, r: Option<(f32, f32)>| {
+            if let Some((lo, hi)) = r {
+                *acc = Some(acc.map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi))));
+            }
+        };
+        for (_, a) in &self.artists {
+            let (bx, by) = a.bounds();
+            merge(&mut x, bx);
+            merge(&mut y, by);
         }
-        if !x.is_empty() {
-            self.view = View2d::from_points(&x, &y, margin);
-        }
+        let (x0, x1) = x.unwrap_or((0.0, 1.0));
+        let (y0, y1) = y.unwrap_or((0.0, 1.0));
+        self.view = View2d::from_points(&[x0, x1], &[y0, y1], margin);
     }
 
     /// X tick positions and labels for the current view.
@@ -220,22 +288,64 @@ mod tests {
 
     #[test]
     fn point_count_and_autoscale_include_line_series() {
-        let mut axes = Axes2d {
-            lines: vec![LineSeries {
-                x: vec![0.0, 10.0],
-                y: vec![0.0, 4.0],
-                color: [0.0; 4],
-                line: Some(crate::scene::Line {
-                    width: 2.0,
-                    style: crate::scene::LineStyle::Solid,
-                }),
-                marker: None,
-            }],
-            ..Default::default()
-        };
+        let mut axes = Axes2d::default();
+        axes.push(LineSeries {
+            x: vec![0.0, 10.0],
+            y: vec![0.0, 4.0],
+            color: [0.0; 4],
+            line: Some(crate::scene::Line {
+                width: 2.0,
+                style: crate::scene::LineStyle::Solid,
+            }),
+            marker: None,
+        });
         assert_eq!(axes.point_count(), 2);
         axes.autoscale(0.0);
         assert_eq!((axes.view.x_min, axes.view.x_max), (0.0, 10.0));
         assert_eq!((axes.view.y_min, axes.view.y_max), (0.0, 4.0));
+    }
+
+    #[test]
+    fn set_artist_replaces_in_place_and_remove_forgets_it() {
+        let mut axes = Axes2d::default();
+        let scatter = |x: f32| ScatterSeries::new(vec![x], vec![x], 1.0, [0.0; 4]);
+        assert!(axes.set_artist(ArtistId(7), scatter(1.0)));
+        assert!(axes.set_artist(ArtistId(9), scatter(2.0)));
+        assert!(!axes.set_artist(ArtistId(7), scatter(3.0)));
+        // Replacing keeps draw order: id 7 stays first.
+        let order: Vec<_> = axes.artists.iter().map(|(i, _)| i.0).collect();
+        assert_eq!(order, vec![7, 9]);
+        assert_eq!(axes.scatters().next().map(|s| s.x[0]), Some(3.0));
+        // Fresh ids never collide with caller-chosen ones.
+        assert_eq!(axes.push(scatter(4.0)), ArtistId(10));
+        assert!(axes.remove_artist(ArtistId(7)));
+        assert!(!axes.remove_artist(ArtistId(7)));
+        assert_eq!(axes.artists.len(), 2);
+    }
+
+    #[test]
+    fn autoscale_ignores_non_finite_points_and_empty_artists() {
+        let mut axes = Axes2d::default();
+        axes.push(ScatterSeries::new(vec![], vec![], 1.0, [0.0; 4]));
+        let before = axes.view;
+        axes.autoscale(0.0);
+        assert_eq!(axes.view, before);
+        axes.push(ScatterSeries::new(vec![0.0, f32::NAN, 4.0], vec![1.0, 9.0, 3.0], 1.0, [0.0; 4]));
+        axes.autoscale(0.0);
+        assert_eq!((axes.view.x_min, axes.view.x_max), (0.0, 4.0));
+        assert_eq!((axes.view.y_min, axes.view.y_max), (1.0, 9.0));
+    }
+
+    #[test]
+    fn autoscale_treats_each_axis_independently() {
+        let mut axes = Axes2d::default();
+        axes.push(ScatterSeries::new(vec![0.0, 100.0, 4.0], vec![1.0, f32::NAN, 3.0], 1.0, [0.0; 4]));
+        axes.autoscale(0.0);
+        assert_eq!((axes.view.x_min, axes.view.x_max), (0.0, 100.0));
+        let mut axes = Axes2d::default();
+        axes.push(ScatterSeries::new(vec![2.0, 5.0], vec![f32::NAN, f32::NAN], 1.0, [0.0; 4]));
+        axes.autoscale(0.0);
+        assert_eq!((axes.view.x_min, axes.view.x_max), (2.0, 5.0));
+        assert_eq!((axes.view.y_min, axes.view.y_max), (0.0, 1.0));
     }
 }

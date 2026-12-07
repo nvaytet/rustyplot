@@ -668,9 +668,9 @@ impl Renderer {
         self.axes_gpu.truncate(scene.axes.len());
 
         for (axes, gpu) in scene.axes.iter().zip(self.axes_gpu.iter_mut()) {
-            let total: usize = axes.scatter.iter().map(ScatterSeries::len).sum();
+            let total: usize = axes.scatters().map(ScatterSeries::len).sum();
             let mut instances: Vec<PointInstance> = Vec::with_capacity(total);
-            for s in &axes.scatter {
+            for s in axes.scatters() {
                 for i in 0..s.len() {
                     instances.push(PointInstance {
                         center: [s.x[i], s.y[i]],
@@ -682,7 +682,7 @@ impl Renderer {
             // Markers reuse the scatter pipeline entirely: append them to
             // the same per-axes instance buffer, so they get circular-disc
             // rendering for free instead of needing a pipeline of their own.
-            for l in &axes.lines {
+            for l in axes.lines() {
                 let Some(marker) = &l.marker else {
                     continue;
                 };
@@ -703,7 +703,7 @@ impl Renderer {
             // the same way markers do. Skipped for dashed lines: a solid
             // disc at every vertex would fill in the gaps the dash pattern
             // is meant to show.
-            for l in &axes.lines {
+            for l in axes.lines() {
                 let Some(line) = &l.line else {
                     continue;
                 };
@@ -753,7 +753,7 @@ impl Renderer {
     /// screen-space arc length is not).
     fn build_line_instances(axes: &Axes2d) -> Vec<LineInstance> {
         let mut line_instances: Vec<LineInstance> = Vec::new();
-        for l in &axes.lines {
+        for l in axes.lines() {
             let Some(line) = &l.line else {
                 continue;
             };

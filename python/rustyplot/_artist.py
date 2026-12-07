@@ -1,8 +1,8 @@
 """Handles returned by the plotting methods, kept mutable after creation.
 
-An artist owns no drawing state of its own: it holds the ids identifying
-which entry of which figure trait it refers to, and forwards every write
-there (`AGENTS.md`'s "the Python objects hold ids and forward mutations").
+An artist owns no drawing state of its own: it holds an id and forwards every
+write to the figure's `_artists` trait (`AGENTS.md`'s "the Python objects hold
+ids and forward mutations").
 
 Data updates deliberately do *not* reframe the axes, unlike the `scatter()`
 or `plot()` call that created the artist. Updating data is the animation
@@ -19,24 +19,31 @@ from ._data import from_bytes, to_colors, to_float32, to_sizes, to_xy
 
 
 class Artist:
-    """Common data-mutation API for the handles `plot()`/`scatter()` return.
+    """Base of every handle: an id into the figure's artist list."""
 
-    Subclasses supply the storage: which trait lists hold this artist's x
-    and y buffers, and what else has to change when the point count does.
-    """
-
-    def __init__(self, figure) -> None:
+    def __init__(self, figure, artist_id: int) -> None:
         self._figure = figure
+        self._id = artist_id
 
-    # --- subclass hooks ---------------------------------------------------
+    def _spec(self) -> dict:
+        return self._figure._artist_spec(self._id)
+
+    def remove(self) -> None:
+        """Take this artist off its axes. The handle cannot be used afterwards."""
+        self._figure._remove_artist(self._id)
+
+
+class PointsArtist(Artist):
+    """Shared `x`/`y` data API of the point-based artists (scatter and line)."""
+
+    _STYLE_KEYS: tuple[str, ...] = ()
+
+    def _write(self, xs: np.ndarray, ys: np.ndarray, **style) -> None:
+        raise NotImplementedError
 
     def _read_xy(self) -> tuple[np.ndarray, np.ndarray]:
-        raise NotImplementedError
-
-    def _write_xy(self, xs: np.ndarray, ys: np.ndarray, **style) -> None:
-        raise NotImplementedError
-
-    # --- data properties --------------------------------------------------
+        buffers = self._spec()["buffers"]
+        return from_bytes(buffers["x"]), from_bytes(buffers["y"])
 
     @property
     def x(self) -> np.ndarray:
@@ -70,7 +77,7 @@ class Artist:
     def xy(self, value) -> None:
         self.set(xy=value)
 
-    def set(self, **kwargs) -> "Artist":
+    def set(self, **kwargs) -> "PointsArtist":
         """Change several properties in one update, and so one redraw.
 
         Assigning `x` and `y` separately is two updates, each drawn on its
@@ -90,6 +97,15 @@ class Artist:
                 "both coordinates."
             )
 
+        unknown = set(kwargs) - set(self._STYLE_KEYS)
+        if unknown:
+            supported = ", ".join(("x", "y", "xy", *self._STYLE_KEYS))
+            raise TypeError(
+                f"unexpected keyword argument(s) {', '.join(sorted(unknown))} for a "
+                f"{type(self).__name__.removesuffix('Artist').lower()} artist; "
+                f"supported: {supported}."
+            )
+
         if xy is not None:
             xs, ys = to_xy(xy)
         else:
@@ -107,70 +123,43 @@ class Artist:
                 f"at once, with `.xy = ...` or `.set(x=..., y=...)`."
             )
 
-        self._write_xy(xs, ys, **kwargs)
+        self._write(xs, ys, **kwargs)
         return self
 
-    def _replaced(self, values: list, index: int, new_value) -> list:
-        """A copy of `values` with entry `index` replaced.
 
-        Traitlets only fires a change notification on reassignment, not on
-        in-place mutation, so every write here builds a new list.
-        """
-        out = list(values)
-        out[index] = new_value
-        return out
+class ScatterArtist(PointsArtist):
+    """One set of scatter points, returned by [`Axes.scatter`][rustyplot.Axes.scatter]."""
 
+    _STYLE_KEYS = ("size", "color")
 
-class ScatterArtist(Artist):
-    """The scatter points of one axes, returned by [`Axes.scatter`][rustyplot.Axes.scatter].
+    def __init__(self, figure, artist_id: int, size, color) -> None:
+        super().__init__(figure, artist_id)
+        # `size`/`color` as the user last passed them, so a change of point
+        # count can re-broadcast the same scalar style to the new length.
+        self._size_arg = size
+        self._color_arg = color
 
-    An axes holds a single scatter series, so this handle refers to its
-    axes; a second `scatter()` call replaces the data this one points at,
-    and this handle then addresses the new series.
-    """
-
-    def __init__(self, figure, axes_index: int) -> None:
-        super().__init__(figure)
-        self._axes_index = axes_index
-
-    def _read_xy(self) -> tuple[np.ndarray, np.ndarray]:
-        fig = self._figure
-        i = self._axes_index
-        return from_bytes(fig._x[i]), from_bytes(fig._y[i])
-
-    def _write_xy(self, xs: np.ndarray, ys: np.ndarray, **style) -> None:
-        size = style.pop("size", None)
-        color = style.pop("color", None)
-        if style:
-            raise TypeError(
-                f"unexpected keyword argument(s) {', '.join(sorted(style))} for a "
-                f"scatter artist; supported: x, y, xy, size, color."
-            )
-
-        fig = self._figure
-        i = self._axes_index
-        # `size`/`color` as the user last passed them, held on the figure
-        # rather than on this handle: every handle for an axes addresses the
-        # same single series, so a stale handle must not restore the style
-        # of the `scatter()` call that created it over a later one's.
-        old_size, old_color = fig._scatter_style[i]
-        new_size = old_size if size is None else size
-        new_color = old_color if color is None else color
+    def _write(self, xs: np.ndarray, ys: np.ndarray, size=None, color=None) -> None:
+        new_size = self._size_arg if size is None else size
+        new_color = self._color_arg if color is None else color
 
         n = xs.size
-        old_n = len(fig._x[i]) // 4
+        old_n = len(self._spec()["buffers"]["x"]) // 4
         # Converted before anything is committed, so a rejected style leaves
         # the artist exactly as it was rather than poisoning later updates.
         sizes = self._broadcast(to_sizes, new_size, n, old_n, "size")
         colors = self._broadcast(to_colors, new_color, n, old_n, "color")
 
-        fig._scatter_style[i] = (new_size, new_color)
-        with fig.hold_sync():
-            fig._x = self._replaced(fig._x, i, xs.tobytes())
-            fig._y = self._replaced(fig._y, i, ys.tobytes())
-            fig._size = self._replaced(fig._size, i, sizes.tobytes())
-            fig._color = self._replaced(fig._color, i, colors.tobytes())
-            fig._mark_updated(scatter=i)
+        self._size_arg, self._color_arg = new_size, new_color
+        self._figure._update_artist(
+            self._id,
+            buffers={
+                "x": xs.tobytes(),
+                "y": ys.tobytes(),
+                "size": sizes.tobytes(),
+                "color": colors.tobytes(),
+            },
+        )
 
     def _broadcast(self, convert, value, n: int, old_n: int, name: str) -> np.ndarray:
         """Re-derive a per-point `size`/`color` array for `n` points.
@@ -201,7 +190,7 @@ class ScatterArtist(Artist):
     @property
     def size(self) -> np.ndarray:
         """Per-point marker size in pixels, as a read-only float32 array."""
-        return from_bytes(self._figure._size[self._axes_index])
+        return from_bytes(self._spec()["buffers"]["size"])
 
     @size.setter
     def size(self, value) -> None:
@@ -210,38 +199,15 @@ class ScatterArtist(Artist):
     @property
     def color(self) -> np.ndarray:
         """Per-point RGBA, as a read-only `(n, 4)` float32 array."""
-        return from_bytes(self._figure._color[self._axes_index]).reshape(-1, 4)
+        return from_bytes(self._spec()["buffers"]["color"]).reshape(-1, 4)
 
     @color.setter
     def color(self, value) -> None:
         self.set(color=value)
 
 
-class LineArtist(Artist):
-    """One line, returned by [`Axes.plot`][rustyplot.Axes.plot].
+class LineArtist(PointsArtist):
+    """One line, returned by [`Axes.plot`][rustyplot.Axes.plot]."""
 
-    Unlike scatter, an axes can hold any number of lines, so this handle
-    refers to a single one of them and is unaffected by later `plot()` calls.
-    """
-
-    def __init__(self, figure, line_index: int) -> None:
-        super().__init__(figure)
-        self._line_index = line_index
-
-    def _read_xy(self) -> tuple[np.ndarray, np.ndarray]:
-        fig = self._figure
-        i = self._line_index
-        return from_bytes(fig._line_x[i]), from_bytes(fig._line_y[i])
-
-    def _write_xy(self, xs: np.ndarray, ys: np.ndarray, **style) -> None:
-        if style:
-            raise TypeError(
-                f"unexpected keyword argument(s) {', '.join(sorted(style))} for a "
-                f"line artist; supported: x, y, xy."
-            )
-        fig = self._figure
-        i = self._line_index
-        with fig.hold_sync():
-            fig._line_x = self._replaced(fig._line_x, i, xs.tobytes())
-            fig._line_y = self._replaced(fig._line_y, i, ys.tobytes())
-            fig._mark_updated(line=i)
+    def _write(self, xs: np.ndarray, ys: np.ndarray) -> None:
+        self._figure._update_artist(self._id, buffers={"x": xs.tobytes(), "y": ys.tobytes()})

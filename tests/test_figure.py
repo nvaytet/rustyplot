@@ -1,7 +1,17 @@
+import json
+
 import numpy as np
 import pytest
 
 import rustyplot as rp
+
+
+def artists(fig, kind=None):
+    return [a for a in fig._artists if kind is None or a["kind"] == kind]
+
+
+def f32(buf):
+    return np.frombuffer(buf, dtype=np.float32)
 
 
 @pytest.fixture
@@ -30,61 +40,53 @@ def test_non_positive_grid_dimensions_are_rejected():
         rp.subplots(1, -1)
 
 
-def test_scatter_populates_this_axes_binary_traits(data):
+def test_scatter_adds_an_artist_with_binary_buffers(data):
     x, y = data
     fig, ax = rp.subplots()
     ax.scatter(x, y)
-    assert (
-        np.frombuffer(fig._x[0], dtype=np.float32).tolist()
-        == x.astype(np.float32).tolist()
-    )
-    assert (
-        np.frombuffer(fig._y[0], dtype=np.float32).tolist()
-        == y.astype(np.float32).tolist()
-    )
-    assert len(fig._color[0]) == 4 * 4 * len(x)
-    assert fig._revision == 1
-    assert fig._dirty_axes == [0]
+    (spec,) = artists(fig)
+    assert (spec["kind"], spec["axes"]) == ("scatter", 0)
+    assert f32(spec["buffers"]["x"]).tolist() == x.astype(np.float32).tolist()
+    assert f32(spec["buffers"]["y"]).tolist() == y.astype(np.float32).tolist()
+    assert len(spec["buffers"]["color"]) == 4 * 4 * len(x)
 
 
 def test_data_is_not_json_encoded(data):
     """Arrays must travel as raw bytes; JSON would dominate the transfer cost.
 
-    This is also what makes the data survive being set before the widget is
-    ever displayed: state held in traits (unlike a custom `send()` message)
-    is replayed in full the first time a browser-side model is created.
+    Checked against the real widget serialiser: every buffer must be lifted
+    out of the JSON state, wherever it is nested. This is also what makes
+    the data survive being set before the widget is ever displayed: state
+    held in traits (unlike a custom `send()` message) is replayed in full
+    the first time a browser-side model is created.
     """
+    from ipywidgets.widgets.widget import _remove_buffers
+
     x, y = data
     fig, ax = rp.subplots()
     ax.scatter(x, y)
-    assert isinstance(fig._x[0], bytes)
-    assert len(fig._x[0]) == 4 * len(x)
+    ax.plot(x, y, line={"style": "solid"})
+    state, buffer_paths, buffers = _remove_buffers({"_artists": fig._artists})
+    assert len(buffers) == 4 + 3
+    assert all(path[0] == "_artists" for path in buffer_paths)
+    json.dumps(state)  # raises if any raw bytes were left in the JSON state
+    assert all(isinstance(b, (bytes, memoryview)) for b in buffers)
 
 
 def test_scatter_on_one_axes_does_not_touch_another(data):
     x, y = data
     fig, (left, right) = rp.subplots(1, 2)
     left.scatter(x, y)
-    assert fig._x[0] != b""
-    assert fig._x[1] == b""
+    assert [a["axes"] for a in artists(fig)] == [0]
 
 
-def test_held_scatter_on_several_axes_marks_every_axes_dirty(data):
-    """`_dirty_axes` must accumulate, not just record the last write.
-
-    `hold_sync()` coalesces every trait write inside the block into one
-    outgoing sync; a scalar "last touched axes" trait would then only ever
-    report the final axes, silently dropping the others' updates on the
-    frontend.
-    """
+def test_held_scatters_on_several_axes_all_land(data):
     x, y = data
     fig, (left, right) = rp.subplots(1, 2)
     with fig.hold():
         left.scatter(x, y)
         right.scatter(x, y)
-    assert sorted(fig._dirty_axes) == [0, 1]
-    assert fig._x[0] != b""
-    assert fig._x[1] != b""
+    assert [a["axes"] for a in artists(fig)] == [0, 1]
 
 
 def test_wasm_bundle_is_attached(data):
@@ -99,11 +101,14 @@ def test_mismatched_lengths_are_rejected():
         ax.scatter([1.0, 2.0, 3.0], [1.0, 2.0])
 
 
-def test_redrawing_bumps_the_revision(data):
+def test_repeated_scatter_calls_accumulate(data):
+    """As in matplotlib, a second `scatter()` adds an artist rather than
+    replacing the first."""
     fig, ax = rp.subplots()
-    ax.scatter(*data)
-    ax.scatter(*data)
-    assert fig._revision == 2
+    first = ax.scatter(*data)
+    second = ax.scatter(*data)
+    assert len(artists(fig)) == 2
+    assert first._id != second._id
 
 
 def test_title_and_labels_are_stored_per_axes():
@@ -155,34 +160,25 @@ def test_plot_appends_a_line_artist(data):
     x, y = data
     fig, ax = rp.subplots()
     ax.plot(x, y, line={"style": "solid", "width": 2}, marker={"style": "o"})
-    assert fig._line_axes == [0]
-    assert (
-        np.frombuffer(fig._line_x[0], dtype=np.float32).tolist()
-        == x.astype(np.float32).tolist()
-    )
-    assert fig._line_width == [2.0]
-    assert fig._line_style == ["solid"]
-    assert fig._line_marker == ["o"]
-    assert fig._lines_revision == 1
+    (spec,) = artists(fig, "line")
+    assert spec["axes"] == 0
+    assert f32(spec["buffers"]["x"]).tolist() == x.astype(np.float32).tolist()
+    assert spec["props"] == {"width": 2.0, "style": "solid", "marker": "o", "marker_size": 6.0}
 
 
 def test_repeated_plot_calls_accumulate_lines(data):
-    """Unlike `scatter()`, every `plot()` call must add a new line artist,
-    not replace the axes' previous one."""
     x, y = data
     fig, ax = rp.subplots()
     ax.plot(x, y, line={"style": "solid"})
     ax.plot(x, y, line={"style": "dashed"})
-    assert fig._line_axes == [0, 0]
-    assert fig._line_style == ["solid", "dashed"]
-    assert fig._lines_revision == 2
+    assert [a["props"]["style"] for a in artists(fig, "line")] == ["solid", "dashed"]
 
 
 def test_plot_on_one_axes_does_not_touch_another(data):
     x, y = data
     fig, (left, right) = rp.subplots(1, 2)
     left.plot(x, y, line={"style": "solid"})
-    assert fig._line_axes == [0]
+    assert [a["axes"] for a in artists(fig, "line")] == [0]
 
 
 def test_plot_requires_a_line_or_a_marker(data):
@@ -219,8 +215,8 @@ def test_plot_line_color_overrides_top_level_color(data):
     x, y = data
     fig, ax = rp.subplots()
     ax.plot(x, y, line={"style": "solid", "color": "#ff0000"}, color="#0000ff")
-    got = np.frombuffer(fig._line_color[0], dtype=np.float32).tolist()
-    want = np.frombuffer(rp._data.to_colors("#ff0000", 1).tobytes(), dtype=np.float32).tolist()
+    got = f32(artists(fig)[0]["buffers"]["color"]).tolist()
+    want = rp._data.to_colors("#ff0000", 1).ravel().tolist()
     assert got == want
 
 
@@ -228,15 +224,15 @@ def test_plot_line_color_falls_back_to_top_level_color(data):
     x, y = data
     fig, ax = rp.subplots()
     ax.plot(x, y, line={"style": "solid"}, color="#0000ff")
-    got = np.frombuffer(fig._line_color[0], dtype=np.float32).tolist()
-    want = np.frombuffer(rp._data.to_colors("#0000ff", 1).tobytes(), dtype=np.float32).tolist()
+    got = f32(artists(fig)[0]["buffers"]["color"]).tolist()
+    want = rp._data.to_colors("#0000ff", 1).ravel().tolist()
     assert got == want
 
 
 def test_module_level_plot_creates_a_single_axes_figure(data):
     fig = rp.plot(*data, line={"style": "solid"})
     assert isinstance(fig, rp.Figure)
-    assert fig._line_axes == [0]
+    assert len(artists(fig, "line")) == 1
 
 
 def test_click_callbacks_receive_the_event(data):
@@ -282,7 +278,6 @@ def test_assigning_y_replaces_only_y(data):
     pts.y = new_y
     np.testing.assert_allclose(pts.y, new_y)
     np.testing.assert_allclose(pts.x, np.float32(data[0]))
-    assert fig._scatter_updates == [0]
 
 
 def test_returned_arrays_are_read_only(data):
@@ -346,35 +341,34 @@ def test_updates_do_not_reframe_an_explicitly_limited_axes(data):
     assert fig.view[0][:2] == [-1.0, 1.0]
 
 
-def test_update_lists_name_only_the_latest_change(data):
+def test_an_update_bumps_only_that_artists_rev(data):
     fig, ax = rp.subplots(1, 2)
     a = ax[0].scatter(*data)
     b = ax[1].scatter(*data)
+    before = {s["id"]: s["rev"] for s in fig._artists}
     a.y = np.arange(100, dtype=np.float64)
-    assert fig._scatter_updates == [0]
-    b.y = np.arange(100, dtype=np.float64)
-    assert fig._scatter_updates == [1]
+    after = {s["id"]: s["rev"] for s in fig._artists}
+    assert after[a._id] != before[a._id]
+    assert after[b._id] == before[b._id]
+    assert [s["id"] for s in fig._artists] == [a._id, b._id]
 
 
-def test_hold_batches_updates_into_one_revision(data):
-    fig, ax = rp.subplots(1, 2)
-    a = ax[0].scatter(*data)
-    b = ax[1].scatter(*data)
-    before = fig._data_revision
-    with fig.hold():
-        a.y = np.arange(100, dtype=np.float64)
-        b.y = np.arange(100, dtype=np.float64)
-    assert fig._scatter_updates == [0, 1]
-    assert fig._data_revision == before + 2
+def test_an_update_never_clears_the_explicit_view(data):
+    fig, ax = rp.subplots()
+    pts = ax.scatter(*data)
+    ax.xlim = (-1.0, 1.0)
+    pts.y = np.arange(100, dtype=np.float64)
+    assert fig._view_explicit == [True]
 
 
-def test_line_updates_are_addressed_globally(data):
-    fig, ax = rp.subplots(1, 2)
-    ax[0].plot(*data, line={"style": "solid"})
-    second = ax[1].plot(*data, line={"style": "solid"})
-    second.y = np.arange(100, dtype=np.float64)
-    assert fig._line_updates == [1]
-    assert fig._scatter_updates == []
+def test_remove_drops_the_artist_and_invalidates_the_handle(data):
+    fig, ax = rp.subplots()
+    keep = ax.scatter(*data)
+    gone = ax.plot(*data, line={"style": "solid"})
+    gone.remove()
+    assert [s["id"] for s in fig._artists] == [keep._id]
+    with pytest.raises(ValueError, match="has been removed"):
+        gone.y = np.arange(100, dtype=np.float64)
 
 
 def test_setting_both_xy_and_x_is_rejected(data):
@@ -391,11 +385,12 @@ def test_unknown_keywords_are_rejected(data):
         line.set(colour="red")
 
 
-def test_a_stale_handle_does_not_restore_its_own_style(data):
+def test_artists_keep_independent_styles(data):
     fig, ax = rp.subplots()
     first = ax.scatter(*data, size=1.0)
     second = ax.scatter(*data, size=5.0)
     first.y = np.arange(100, dtype=np.float64)
+    np.testing.assert_allclose(first.size, [1.0] * 100)
     np.testing.assert_allclose(second.size, [5.0] * 100)
 
 
@@ -435,40 +430,17 @@ def test_a_two_by_two_array_is_two_points_not_a_pair():
     np.testing.assert_allclose(pts.y, [3.0, 4.0])
 
 
-def test_hold_batches_lines_and_scatter_together(data):
+def test_updates_inside_hold_land_together(data):
     fig, ax = rp.subplots()
     pts = ax.scatter(*data)
     line = ax.plot(*data, line={"style": "solid"})
     with fig.hold():
         pts.y = np.arange(100, dtype=np.float64)
         line.y = np.arange(100, dtype=np.float64)
-    assert fig._scatter_updates == [0]
-    assert fig._line_updates == [0]
-
-
-def test_nested_holds_still_batch(data):
-    fig, ax = rp.subplots(1, 2)
-    a = ax[0].scatter(*data)
-    b = ax[1].scatter(*data)
-    with fig.hold():
-        a.y = np.arange(100, dtype=np.float64)
         with fig.hold():
-            b.y = np.arange(100, dtype=np.float64)
-        assert fig._scatter_updates == [0, 1]
-
-
-def test_an_exception_inside_hold_restores_batching(data):
-    fig, ax = rp.subplots(1, 2)
-    a = ax[0].scatter(*data)
-    b = ax[1].scatter(*data)
-    with pytest.raises(RuntimeError):
-        with fig.hold():
-            a.y = np.arange(100, dtype=np.float64)
-            raise RuntimeError("boom")
-    b.y = np.arange(100, dtype=np.float64)
-    # Back to one-update-at-a-time: the aborted block's entry is not carried
-    # over into the next, unrelated update.
-    assert fig._scatter_updates == [1]
+            line.y = np.arange(100, dtype=np.float64) * 2
+    np.testing.assert_allclose(line.y, np.arange(100) * 2)
+    np.testing.assert_allclose(pts.y, np.arange(100))
 
 
 def test_line_handles_survive_later_plot_calls(data):
@@ -477,7 +449,5 @@ def test_line_handles_survive_later_plot_calls(data):
     ax[0].plot(*data, line={"style": "solid"})
     ax[1].plot(*data, line={"style": "solid"})
     first.y = np.arange(100, dtype=np.float64)
-    # Still the first entry of the flat list; later `plot()` calls append.
-    assert fig._line_updates == [0]
-    assert fig._line_axes == [1, 0, 1]
     np.testing.assert_allclose(first.y, np.arange(100))
+    assert [a["axes"] for a in artists(fig)] == [1, 0, 1]

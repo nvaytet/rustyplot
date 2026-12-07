@@ -1,0 +1,96 @@
+//! The things an axes can draw, and the handle that names them.
+
+use crate::scene::{LineSeries, ScatterSeries};
+use crate::view::{View2d, Viewport};
+
+/// Names one artist within one axes.
+///
+/// Assigned by whoever owns the scene (the Python figure in the notebook,
+/// [`Axes2d::push`](crate::axes::Axes2d::push) natively) and never reused
+/// within an axes, so a stale id can only miss, not alias a newer artist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ArtistId(pub u32);
+
+/// One drawable item in an axes' draw list.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Artist {
+    Scatter(ScatterSeries),
+    Line(LineSeries),
+}
+
+impl Artist {
+    /// Number of data points, for diagnostics.
+    pub fn point_count(&self) -> usize {
+        match self {
+            Self::Scatter(s) => s.len(),
+            Self::Line(l) => l.len(),
+        }
+    }
+
+    /// Finite data extent per axis as `(x, y)`, each `(min, max)` or `None`
+    /// when that axis has no finite value. The axes are independent: a point
+    /// with a NaN y still contributes its x.
+    pub fn bounds(&self) -> (Option<(f32, f32)>, Option<(f32, f32)>) {
+        let (xs, ys) = match self {
+            Self::Scatter(s) => (&s.x, &s.y),
+            Self::Line(l) => (&l.x, &l.y),
+        };
+        (finite_range(xs), finite_range(ys))
+    }
+
+    /// The point closest to a pixel position within `max_px`, as
+    /// `(index, distance_px)`. Artists with no pickable points return `None`.
+    pub fn nearest(
+        &self,
+        px: f32,
+        py: f32,
+        view: &View2d,
+        vp: Viewport,
+        max_px: f32,
+    ) -> Option<(usize, f32)> {
+        match self {
+            Self::Scatter(s) => s.nearest(px, py, view, vp, max_px),
+            Self::Line(l) => l.nearest(px, py, view, vp, max_px),
+        }
+    }
+
+    /// Data position of point `index`, if this artist has points.
+    pub fn point(&self, index: usize) -> Option<(f32, f32)> {
+        let (xs, ys) = match self {
+            Self::Scatter(s) => (&s.x, &s.y),
+            Self::Line(l) => (&l.x, &l.y),
+        };
+        Some((*xs.get(index)?, *ys.get(index)?))
+    }
+
+    /// Checks internal consistency (equal array lengths and so on).
+    pub fn validate(&self) -> Result<(), crate::scene::SeriesError> {
+        match self {
+            Self::Scatter(s) => s.validate(),
+            Self::Line(l) => l.validate(),
+        }
+    }
+}
+
+impl From<ScatterSeries> for Artist {
+    fn from(s: ScatterSeries) -> Self {
+        Self::Scatter(s)
+    }
+}
+
+impl From<LineSeries> for Artist {
+    fn from(l: LineSeries) -> Self {
+        Self::Line(l)
+    }
+}
+
+fn finite_range(values: &[f32]) -> Option<(f32, f32)> {
+    values
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .fold(None, |acc, v| match acc {
+            None => Some((v, v)),
+            Some((lo, hi)) => Some((lo.min(v), hi.max(v))),
+        })
+}

@@ -1,6 +1,6 @@
 """The notebook figure widget: a grid of axes rendered by the wasm module.
 
-All mutable state (scatter data, labels, view) lives in traitlets traits, not
+All mutable state (artists, labels, view) lives in traitlets traits, not
 in ephemeral messages: a widget's traits are replayed in full the first time
 it is displayed, so `ax.scatter(...)` followed later by `fig` (the common
 pattern in a notebook cell) still shows the data. A custom `send()` message,
@@ -12,7 +12,6 @@ display anyway: click events.
 
 from __future__ import annotations
 
-import contextlib
 import pathlib
 from typing import Callable
 
@@ -66,60 +65,28 @@ class Figure(anywidget.AnyWidget):
     #: what is currently on screen, not just the last value written here.
     view = traitlets.List(trait=traitlets.List(traitlets.Float())).tag(sync=True)
     # True for axes whose `xlim`/`ylim` was explicitly set, most recently,
-    # after any `scatter()` call: on it, the frontend applies `view` as
+    # after any artist was added: on it, the frontend applies `view` as
     # written instead of overwriting it with a fresh autoscale, and it does
     # not sync the (unused) autoscaled range back over the user's value.
-    # `scatter()` clears this back to False, since new data reframes the
-    # axes again unless the user re-sets limits afterward -- "last call
-    # wins", the same rule matplotlib applies between `scatter`/`set_xlim`.
+    # Adding an artist clears this back to False, since new data reframes
+    # the axes again unless the user re-sets limits afterward -- "last call
+    # wins", the same rule matplotlib applies between plotting and `set_xlim`.
     _view_explicit = traitlets.List(trait=traitlets.Bool()).tag(sync=True)
 
-    # Point data, one raw buffer per axes; arrays never travel as JSON.
-    _x = traitlets.List(trait=traitlets.Bytes()).tag(sync=True)
-    _y = traitlets.List(trait=traitlets.Bytes()).tag(sync=True)
-    _size = traitlets.List(trait=traitlets.Bytes()).tag(sync=True)
-    _color = traitlets.List(trait=traitlets.Bytes()).tag(sync=True)
-    # Bumped whenever any axes' point data is replaced. `_dirty_axes` names
-    # which axes changed since the frontend last consumed it -- a list, not
-    # a single index, because `with fig.hold():` can batch `scatter()` calls
-    # to several axes into one sync; a scalar "last touched axes" would lose
-    # every entry but the final one when traitlets coalesces the batch into
-    # a single outgoing message. The frontend resets it to `[]` once applied.
-    _revision = traitlets.Int(0).tag(sync=True)
-    _dirty_axes = traitlets.List(trait=traitlets.Int()).tag(sync=True)
-
-    # Line artists, one entry per *line* (not per axes), in the order
-    # `plot()` was called: unlike scatter, which replaces its axes' single
-    # series on every call, lines accumulate -- each `plot()` appends here
-    # rather than overwriting a previous entry. There is no removal/in-place
-    # edit API in v1, so `_lines_revision` only ever needs to grow; the
-    # frontend responds to it by clearing and fully rebuilding every line
-    # artist on every axes (see `rebuildLines` in `widget.js`).
-    _line_axes = traitlets.List(trait=traitlets.Int()).tag(sync=True)
-    _line_x = traitlets.List(trait=traitlets.Bytes()).tag(sync=True)
-    _line_y = traitlets.List(trait=traitlets.Bytes()).tag(sync=True)
-    _line_color = traitlets.List(trait=traitlets.Bytes()).tag(sync=True)
-    _line_width = traitlets.List(trait=traitlets.Float()).tag(sync=True)
-    # "" (no line), "solid" or "dashed".
-    _line_style = traitlets.List(trait=traitlets.Unicode()).tag(sync=True)
-    # "" (no marker) or "o" (circle).
-    _line_marker = traitlets.List(trait=traitlets.Unicode()).tag(sync=True)
-    _line_marker_size = traitlets.List(trait=traitlets.Float()).tag(sync=True)
-    _lines_revision = traitlets.Int(0).tag(sync=True)
-
-    # In-place data updates (`artist.y = ...`), kept separate from
-    # `_revision`/`_lines_revision` because they mean something different to
-    # the frontend: a *new* `scatter()`/`plot()` reframes the axes around the
-    # data, an update redraws the axes the user is already looking at without
-    # autoscaling or writing `view` back. One shared counter for both scatter
-    # and line updates so that a `with fig.hold():` block touching each still
-    # produces a single frontend pass. The lists say what changed since that
-    # pass -- scatter by axes index, lines by index into the flat `_line_*`
-    # lists -- and, as with `_dirty_axes`, must be lists rather than scalars
-    # so a batch does not collapse to only its last entry.
-    _scatter_updates = traitlets.List(trait=traitlets.Int()).tag(sync=True)
-    _line_updates = traitlets.List(trait=traitlets.Int()).tag(sync=True)
-    _data_revision = traitlets.Int(0).tag(sync=True)
+    #: Every artist in the figure, in creation (draw) order. Each entry is
+    #: ``{"id", "axes", "kind", "rev", "props", "buffers"}``: ``props`` is
+    #: small JSON-safe styling, ``buffers`` maps names to raw bytes (arrays
+    #: never travel as JSON). The frontend diffs this list against what it
+    #: has already applied: an unseen ``id`` is an add (and reframes its
+    #: axes), a changed ``rev`` is an in-place update (which does not), and a
+    #: missing ``id`` is a removal. This is the single place artist state
+    #: lives, so a widget displayed late is replayed in full from it.
+    #:
+    #: Known cost: traitlets sends a changed trait whole, so touching one
+    #: artist re-sends every artist's buffers. Fine for a handful of
+    #: artists; if animating one artist beside very large static ones
+    #: matters, split buffers into per-artist traits behind `_put_artist`.
+    _artists = traitlets.List(trait=traitlets.Dict()).tag(sync=True)
 
     def __init__(self, nrows: int = 1, ncols: int = 1, **kwargs):
         if nrows < 1 or ncols < 1:
@@ -136,32 +103,11 @@ class Figure(anywidget.AnyWidget):
             ylabels=[""] * n,
             view=[[0.0, 1.0, 0.0, 1.0] for _ in range(n)],
             _view_explicit=[False] * n,
-            _x=[b""] * n,
-            _y=[b""] * n,
-            _size=[b""] * n,
-            _color=[b""] * n,
-            _line_axes=[],
-            _line_x=[],
-            _line_y=[],
-            _line_color=[],
-            _line_width=[],
-            _line_style=[],
-            _line_marker=[],
-            _line_marker_size=[],
-            _dirty_axes=[],
-            _scatter_updates=[],
-            _line_updates=[],
+            _artists=[],
             **kwargs,
         )
-        # True while inside `hold()`, so `_mark_updated` accumulates the
-        # update lists across the block instead of replacing them.
-        self._batching = False
-        # The `size`/`color` arguments of each axes' most recent `scatter()`
-        # call, kept here rather than on the artist handle because every
-        # handle for an axes refers to that one series: a change of point
-        # count re-broadcasts the *current* style, not whichever one the
-        # handle happened to be created with.
-        self._scatter_style = [(6.0, None)] * n
+        self._next_artist_id = 0
+        self._next_rev = 0
         self._wasm_js, self._wasm_binary = _load_wasm()
         self._axes = tuple(Axes(self, i) for i in range(n))
         self._click_callbacks: list[Callable[[dict], None]] = []
@@ -172,47 +118,70 @@ class Figure(anywidget.AnyWidget):
         """All axes, in row-major order. A 1x1 figure returns a single `Axes`."""
         return self._axes[0] if len(self._axes) == 1 else self._axes
 
-    def _mark_updated(self, *, scatter: int | None = None, line: int | None = None) -> None:
-        """Record that one artist's data changed in place, and needs redrawing.
+    def _new_rev(self) -> int:
+        self._next_rev += 1
+        return self._next_rev
 
-        The lists are rewritten from scratch on each update rather than
-        accumulated, so they always name exactly the artists this bump of
-        `_data_revision` is about. That keeps the kernel their sole owner:
-        if the frontend cleared them instead, a second update to the same
-        artist would leave the list unchanged -- and so unsent -- and the
-        frontend would apply the bump against its own stale empty copy.
-        Inside `hold()` they do accumulate, which is the point of the block:
-        several artists updated together arrive as one message.
+    def _add_artist(self, axes: int, kind: str, props: dict, buffers: dict) -> int:
+        """Append a new artist and return its id.
+
+        A new artist reframes its axes to fit the data (the frontend
+        autoscales on every add), so any explicit xlim/ylim meant for the
+        previous contents is cleared here -- "last call wins", the rule
+        matplotlib applies between plotting and `set_xlim`.
         """
-        scatters = list(self._scatter_updates) if self._batching else []
-        lines = list(self._line_updates) if self._batching else []
-        if scatter is not None and scatter not in scatters:
-            scatters.append(scatter)
-        if line is not None and line not in lines:
-            lines.append(line)
-        self._scatter_updates = scatters
-        self._line_updates = lines
-        self._data_revision += 1
+        artist_id = self._next_artist_id
+        self._next_artist_id += 1
+        spec = {
+            "id": artist_id,
+            "axes": axes,
+            "kind": kind,
+            "rev": self._new_rev(),
+            "props": props,
+            "buffers": buffers,
+        }
+        with self.hold_sync():
+            self._artists = [*self._artists, spec]
+            explicit = list(self._view_explicit)
+            explicit[axes] = False
+            self._view_explicit = explicit
+        return artist_id
+
+    def _artist_spec(self, artist_id: int) -> dict:
+        for spec in self._artists:
+            if spec["id"] == artist_id:
+                return spec
+        raise ValueError("this artist has been removed from its figure.")
+
+    def _update_artist(self, artist_id: int, props: dict | None = None, buffers: dict | None = None) -> None:
+        """Change an existing artist in place; never reframes the view.
+
+        Updating is the animation path -- a slider driving a redraw -- where
+        autoscaling every frame would make the view jitter as data moves;
+        matplotlib draws the same line between `plot()` and `set_data()`.
+        """
+        old = self._artist_spec(artist_id)
+        spec = {
+            **old,
+            "rev": self._new_rev(),
+            "props": {**old["props"], **(props or {})},
+            "buffers": {**old["buffers"], **(buffers or {})},
+        }
+        self._artists = [spec if s["id"] == artist_id else s for s in self._artists]
+
+    def _remove_artist(self, artist_id: int) -> None:
+        self._artist_spec(artist_id)
+        self._artists = [s for s in self._artists if s["id"] != artist_id]
 
     def hold(self):
-        """Batch every property write and `scatter()` call made inside the
-        block into one sync, instead of one message per assignment.
+        """Batch every property write and artist change made inside the block
+        into one sync, instead of one message per assignment.
 
         >>> with fig.hold():
         ...     ax.xlabel = "time"
         ...     ax.ylabel = "value"
         """
-        return self._hold()
-
-    @contextlib.contextmanager
-    def _hold(self):
-        batching = self._batching
-        self._batching = True
-        try:
-            with self.hold_sync():
-                yield
-        finally:
-            self._batching = batching
+        return self.hold_sync()
 
     def on_click(self, callback: Callable[[dict], None]) -> Callable:
         """Register `callback`, called with a dict describing each click.

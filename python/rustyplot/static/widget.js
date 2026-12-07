@@ -145,27 +145,6 @@ async function render({ model, el }) {
         }
     };
 
-    /** Push one axes' point data from its trait lists into the wasm `Plot`,
-     * then autoscale that axes to fit (matching the historical behaviour
-     * that a fresh `scatter()` call always frames the new data). Returns
-     * whether there was data to push, so callers know whether `autoscale`
-     * actually ran and the plot's view moved. */
-    const pushAxis = (i) => {
-        const x = asFloat32(model.get("_x")[i]);
-        if (x.length === 0) return false;
-        const y = asFloat32(model.get("_y")[i]);
-        const size = asFloat32(model.get("_size")[i]);
-        const color = asFloat32(model.get("_color")[i]);
-        try {
-            plot.set_scatter(i, x, y, size, color);
-            plot.autoscale(i);
-            return true;
-        } catch (err) {
-            console.error("rustyplot could not accept the data", err);
-            return false;
-        }
-    };
-
     const applyLabels = () => {
         const titles = model.get("titles");
         const xlabels = model.get("xlabels");
@@ -177,66 +156,73 @@ async function render({ model, el }) {
         }
     };
 
-    /** Clear and fully rebuild every line artist on every axes from the
-     * `_line_*` trait lists, then autoscale each touched axes.
-     *
-     * `_lines_revision` does not name which axes changed (unlike
-     * `_dirty_axes` for scatter), and there is no line-removal/in-place-edit
-     * API in v1 -- only append, via repeated `plot()` calls -- so a full
-     * clear-and-rebuild on every change is the simplest correct approach.
-     * This is O(all lines in the figure) per `plot()` call rather than
-     * incremental, which is fine given lines are expected to be added a
-     * handful of times per session, not in a hot loop.
-     *
-     * Returns the (deduplicated) list of axes that had at least one line,
-     * so callers can resolve autoscaled-vs-explicit view precedence for
-     * just those axes, the same way `pushAxis` does for scatter. */
-    const rebuildLines = () => {
-        for (let i = 0; i < naxes; i++) {
-            try {
-                plot.clear_lines(i);
-            } catch (err) {
-                console.error("rustyplot could not clear lines", err);
-            }
+    /** id -> {rev, axes} of every artist already pushed into the wasm `Plot`. */
+    const applied = new Map();
+
+    const pushArtist = (spec) => {
+        const b = spec.buffers;
+        if (spec.kind === "scatter") {
+            plot.set_scatter(
+                spec.axes,
+                spec.id,
+                asFloat32(b.x),
+                asFloat32(b.y),
+                asFloat32(b.size),
+                asFloat32(b.color)
+            );
+        } else if (spec.kind === "line") {
+            const p = spec.props;
+            plot.set_line(
+                spec.axes,
+                spec.id,
+                asFloat32(b.x),
+                asFloat32(b.y),
+                asFloat32(b.color),
+                p.width,
+                p.style,
+                p.marker,
+                p.marker_size
+            );
+        } else {
+            throw new Error(`unknown artist kind ${JSON.stringify(spec.kind)}`);
         }
-        const lineAxes = model.get("_line_axes");
-        const x = model.get("_line_x");
-        const y = model.get("_line_y");
-        const color = model.get("_line_color");
-        const width = model.get("_line_width");
-        const style = model.get("_line_style");
-        const marker = model.get("_line_marker");
-        const markerSize = model.get("_line_marker_size");
+    };
+
+    /** Reconcile the wasm `Plot` with the model's `_artists` list: push new
+     * artists, re-push those whose `rev` changed, drop those that vanished.
+     *
+     * Only a *new* artist reframes its axes (and not one with an explicit
+     * view); an in-place update leaves the view alone, so a slider driving
+     * `artist.y = ...` never makes the axes jump. Returns the axes that were
+     * autoscaled, so callers can sync their fresh view back to the model.
+     */
+    const applyArtists = () => {
+        const specs = model.get("_artists");
         const explicit = model.get("_view_explicit");
-        const touched = [];
-        for (let i = 0; i < lineAxes.length; i++) {
-            const axes = lineAxes[i];
+        const live = new Set(specs.map((spec) => spec.id));
+        for (const [id, { axes }] of applied) {
+            if (live.has(id)) continue;
             try {
-                plot.add_line(
-                    axes,
-                    asFloat32(x[i]),
-                    asFloat32(y[i]),
-                    asFloat32(color[i]),
-                    width[i],
-                    style[i],
-                    marker[i],
-                    markerSize[i]
-                );
-                if (!touched.includes(axes)) touched.push(axes);
+                plot.remove_artist(axes, id);
             } catch (err) {
-                console.error("rustyplot could not accept the line data", err);
+                console.error("rustyplot could not remove an artist", err);
+            }
+            applied.delete(id);
+        }
+        const added = new Set();
+        for (const spec of specs) {
+            const prev = applied.get(spec.id);
+            if (prev && prev.rev === spec.rev) continue;
+            try {
+                pushArtist(spec);
+                applied.set(spec.id, { rev: spec.rev, axes: spec.axes });
+                if (!prev) added.add(spec.axes);
+            } catch (err) {
+                console.error("rustyplot could not accept the artist data", err);
             }
         }
-        // This is a full clear-and-rebuild across every axes with any line
-        // (see the comment above), not just the axes the latest `plot()`
-        // call actually touched -- so an axes with an explicit xlim/ylim
-        // (and a line from an earlier `plot()` call) must not be
-        // re-autoscaled here just because some *other* axes gained a new
-        // line. `add_line`/`clear_lines` never touch the view themselves,
-        // so skipping the autoscale is enough to leave an explicit view
-        // exactly as the user set it.
-        const rescaled = touched.filter((axes) => !explicit[axes]);
-        for (const axes of rescaled) plot.autoscale(axes);
+        const rescaled = [...added].filter((i) => !explicit[i]);
+        for (const i of rescaled) plot.autoscale(i);
         return rescaled;
     };
 
@@ -281,14 +267,7 @@ async function render({ model, el }) {
     const bg = model.get("background");
     plot.set_background(bg[0], bg[1], bg[2], bg[3]);
     applyLabels();
-    const explicit = model.get("_view_explicit");
-    const autoscaled = [];
-    for (let i = 0; i < naxes; i++) {
-        if (pushAxis(i) && !explicit[i]) autoscaled.push(i);
-    }
-    for (const i of rebuildLines()) {
-        if (!explicit[i] && !autoscaled.includes(i)) autoscaled.push(i);
-    }
+    const autoscaled = applyArtists();
     const notAutoscaled = [];
     for (let i = 0; i < naxes; i++) {
         if (!autoscaled.includes(i)) notAutoscaled.push(i);
@@ -411,6 +390,7 @@ async function render({ model, el }) {
                 axes: dataAt ? dataAt[0] : null,
                 x: dataAt ? dataAt[1] : null,
                 y: dataAt ? dataAt[2] : null,
+                artist: hit ? hit[1] : null,
                 index: hit ? hit[2] : null,
                 point_x: hit ? hit[3] : null,
                 point_y: hit ? hit[4] : null,
@@ -464,115 +444,15 @@ async function render({ model, el }) {
     });
     observer.observe(container);
 
-    const onDataChange = () => {
-        // `_dirty_axes` names every axes touched since it was last consumed
-        // (plural: a single `with fig.hold():` block can batch `scatter()`
-        // calls to more than one axes into this one notification). Reset it
-        // once applied so a later, unrelated update does not re-touch and
-        // re-autoscale axes that were already pushed.
-        const dirty = model.get("_dirty_axes");
-        if (dirty.length === 0) return;
-        const pushed = dirty.filter(pushAxis);
-        // `scatter()` always clears `_view_explicit` for the axes it
-        // touches (see `_axes.py`), so every successfully pushed axes here
-        // was just autoscaled and should have that fresh range synced back.
-        applyingLocalView = true;
-        try {
-            const view = model.get("view").map((v, i) => (pushed.includes(i) ? Array.from(plot.view(i)) : v));
-            model.set("view", view);
-        } finally {
-            applyingLocalView = false;
+    const onArtistsChange = () => {
+        const rescaled = applyArtists();
+        if (rescaled.length > 0) {
+            syncViewBackForAxes(rescaled);
+            model.save_changes();
         }
-        model.set("_dirty_axes", []);
-        model.save_changes();
         requestDraw();
     };
-    model.on("change:_revision", onDataChange);
-
-    const onLinesChange = () => {
-        // `rebuildLines` now returns only the axes it actually autoscaled
-        // (excluding any with an explicit view, even if touched by the
-        // rebuild -- see its comment), so sync just those back the same
-        // way `onDataChange` does for scatter.
-        const touched = rebuildLines();
-        applyingLocalView = true;
-        try {
-            const view = model.get("view").map((v, i) => (touched.includes(i) ? Array.from(plot.view(i)) : v));
-            model.set("view", view);
-        } finally {
-            applyingLocalView = false;
-        }
-        model.save_changes();
-        requestDraw();
-    };
-    model.on("change:_lines_revision", onLinesChange);
-
-    /** Apply in-place data updates (`artist.y = ...`).
-     *
-     * Distinct from `onDataChange`/`onLinesChange` in two ways, both
-     * deliberate. It never autoscales or writes `view` back, so an update
-     * redraws the axes the user is currently looking at rather than
-     * reframing it out from under them -- the same split matplotlib draws
-     * between `plot()` and `set_data()`. And it touches only the artists
-     * that changed: lines go through `set_line_data` instead of the
-     * O(all lines) clear-and-rebuild, since updates are expected in a hot
-     * loop (a slider) where rebuilding the whole figure per frame would
-     * not keep up.
-     */
-    const onDataUpdate = () => {
-        for (const i of model.get("_scatter_updates")) {
-            const x = asFloat32(model.get("_x")[i]);
-            if (x.length === 0) continue;
-            try {
-                plot.set_scatter(
-                    i,
-                    x,
-                    asFloat32(model.get("_y")[i]),
-                    asFloat32(model.get("_size")[i]),
-                    asFloat32(model.get("_color")[i])
-                );
-            } catch (err) {
-                console.error("rustyplot could not accept the updated data", err);
-            }
-        }
-
-        const lineUpdates = model.get("_line_updates");
-        if (lineUpdates.length > 0) {
-            // The traits index lines globally, but `set_line_data` addresses
-            // them per axes, in the order `rebuildLines` appended them --
-            // which is global order filtered to that axes. So a line's
-            // index within its axes is how many earlier lines share it.
-            const lineAxes = model.get("_line_axes");
-            const withinAxes = new Array(lineAxes.length);
-            const counts = new Map();
-            for (let g = 0; g < lineAxes.length; g++) {
-                const seen = counts.get(lineAxes[g]) ?? 0;
-                withinAxes[g] = seen;
-                counts.set(lineAxes[g], seen + 1);
-            }
-            for (const g of lineUpdates) {
-                try {
-                    plot.set_line_data(
-                        lineAxes[g],
-                        withinAxes[g],
-                        asFloat32(model.get("_line_x")[g]),
-                        asFloat32(model.get("_line_y")[g])
-                    );
-                } catch (err) {
-                    console.error("rustyplot could not accept the updated line data", err);
-                }
-            }
-        }
-
-        // The update lists are owned by the kernel and rewritten on every
-        // update (see `_mark_updated` in `_figure.py`), so they are not
-        // cleared here. Clearing them locally would race: the kernel could
-        // bump `_data_revision` again for the same artist -- leaving the
-        // list unchanged, and so unsent -- before its cleared value made
-        // the round trip, and that update would be silently dropped.
-        requestDraw();
-    };
-    model.on("change:_data_revision", onDataUpdate);
+    model.on("change:_artists", onArtistsChange);
 
     const onLabelsChange = () => {
         applyLabels();
@@ -606,9 +486,7 @@ async function render({ model, el }) {
         canvas.removeEventListener("pointerup", onPointerUp);
         canvas.removeEventListener("pointercancel", onPointerCancel);
         canvas.removeEventListener("wheel", onWheel);
-        model.off("change:_revision", onDataChange);
-        model.off("change:_lines_revision", onLinesChange);
-        model.off("change:_data_revision", onDataUpdate);
+        model.off("change:_artists", onArtistsChange);
         model.off("change:titles", onLabelsChange);
         model.off("change:xlabels", onLabelsChange);
         model.off("change:ylabels", onLabelsChange);
