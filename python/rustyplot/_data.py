@@ -282,3 +282,58 @@ def to_colors(color, n: int) -> np.ndarray:
         f"`color` must be a single RGB(A) value or an ({n}, 3)/({n}, 4) array, "
         f"got shape {array.shape}."
     )
+
+
+COLORBAR_SIDES = ("right", "left", "top", "bottom")
+
+
+def to_size(value, name: str) -> tuple[float, bool]:
+    """Parse a length into `(amount, is_fraction)`.
+
+    A number is pixels; `"14px"` is the same; `"3%"` is a fraction of the plot
+    area (returned as 0.03).
+    """
+    text = value.strip() if isinstance(value, str) else None
+    is_fraction = text is not None and text.endswith("%")
+    if text is not None:
+        text = text[:-1] if is_fraction else text.removesuffix("px")
+    try:
+        amount = float(value if text is None else text)
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"`{name}` must be a number of pixels such as 14, or a percentage such as "
+            f'"3%", got {value!r}.'
+        ) from None
+    if is_fraction:
+        amount /= 100.0
+    if not (np.isfinite(amount) and amount > 0):
+        raise ValueError(f"`{name}` must be positive and finite, got {value!r}.")
+    return amount, is_fraction
+
+
+def format_size(amount: float, is_fraction: bool) -> float | str:
+    """The inverse of `to_size`, for reading a size back."""
+    return f"{amount * 100:g}%" if is_fraction else amount
+
+
+def to_colorbar_side(loc, orientation) -> str:
+    """The side a colorbar sits on, given `loc` and an optional `orientation`."""
+    if loc not in COLORBAR_SIDES:
+        raise ValueError(
+            f"unsupported colorbar loc {loc!r}; colorbars can sit outside the axes at "
+            f"{', '.join(repr(s) for s in COLORBAR_SIDES)}. Positions inside the axes "
+            "are not supported yet."
+        )
+    if orientation is not None:
+        if orientation not in ("vertical", "horizontal"):
+            raise ValueError(
+                f"unknown orientation {orientation!r}; use 'vertical' or 'horizontal'."
+            )
+        wanted = "vertical" if loc in ("right", "left") else "horizontal"
+        if orientation != wanted:
+            other = ("right" if wanted == "horizontal" else "bottom")
+            raise ValueError(
+                f"loc={loc!r} places a {wanted} colorbar, so orientation={orientation!r} "
+                f"does not apply; use loc={other!r} for a {orientation} one."
+            )
+    return loc

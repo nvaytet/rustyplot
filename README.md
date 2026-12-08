@@ -22,7 +22,7 @@ WebGL2). Pan and zoom are handled inside the WebAssembly module, so navigating a
 never round-trips to the kernel.
 
 > **Status: early prototype.** Scatter and line plots, axes decorations and a pan/zoom
-> toolbar. Images and heatmaps, but no legends or colorbars yet, and no 3D.
+> toolbar. Images, heatmaps and colorbars (outside the axes), but no legends yet, and no 3D.
 
 ## Installing
 

@@ -10,7 +10,7 @@ use glyphon::{
     Attrs, Buffer, Cache, Color as TextColor, Family, FontSystem, Metrics, Resolution, Shaping,
     SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer, Viewport as TextViewport, fontdb,
 };
-use rustyplot_core::Axes2d;
+use rustyplot_core::{Axes2d, Side};
 
 use crate::chrome;
 
@@ -166,6 +166,34 @@ impl TextPipeline {
             let x = rect.x + rect.width / 2.0 - w / 2.0;
             let y = rect.y - line_height(TITLE_FONT_SIZE);
             buffers.push((buffer, x, y, TITLE_FONT_SIZE));
+        }
+    }
+
+    /// Queue the tick labels of every colorbar of one axes, and the axis
+    /// labels of the horizontal ones; a vertical bar's label is rotated and
+    /// drawn with the y-axis labels instead.
+    pub fn queue_colorbars(&mut self, axes: &Axes2d, buffers: &mut Vec<(Buffer, f32, f32, f32)>) {
+        for bar in &axes.bars {
+            let s = bar.strip;
+            // The strip's outline and the tick marks take this much on the label side.
+            let reach = chrome::SPINE_WIDTH + chrome::TICK_LENGTH + TICK_LABEL_GAP;
+            for (pos, label) in &bar.ticks {
+                let buffer = self.shape(label, TICK_FONT_SIZE);
+                let w = Self::width(&buffer);
+                let (x, y) = match bar.side {
+                    Side::Right => (s.x + s.width + reach, pos - line_height(TICK_FONT_SIZE) / 2.0),
+                    Side::Left => (s.x - reach - w, pos - line_height(TICK_FONT_SIZE) / 2.0),
+                    Side::Top => (pos - w / 2.0, s.y - reach - line_height(TICK_FONT_SIZE)),
+                    Side::Bottom => (pos - w / 2.0, s.y + s.height + reach),
+                };
+                buffers.push((buffer, x, y, TICK_FONT_SIZE));
+            }
+            if !bar.label.is_empty() && !bar.side.is_vertical() {
+                let buffer = self.shape(&bar.label, AXIS_LABEL_FONT_SIZE);
+                let w = Self::width(&buffer);
+                let (cx, cy) = bar.label_center;
+                buffers.push((buffer, cx - w / 2.0, cy - line_height(AXIS_LABEL_FONT_SIZE) / 2.0, AXIS_LABEL_FONT_SIZE));
+            }
         }
     }
 

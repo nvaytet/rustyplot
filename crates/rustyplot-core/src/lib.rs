@@ -6,6 +6,7 @@
 
 pub mod artist;
 pub mod axes;
+pub mod colorbar;
 pub mod heatmap;
 pub mod image;
 pub mod interaction;
@@ -15,6 +16,7 @@ pub mod view;
 
 pub use artist::{Artist, ArtistId};
 pub use axes::Axes2d;
+pub use colorbar::{BarPlacement, Colorbar, Side, Size};
 pub use heatmap::{AxisEdges, Coords, Corners, HeatmapSeries};
 pub use image::{Colormap, ImageSeries, Origin};
 pub use interaction::{Interaction, InteractionMode, PickHit};

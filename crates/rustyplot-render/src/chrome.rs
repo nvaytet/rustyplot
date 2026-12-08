@@ -7,7 +7,7 @@
 //! core only owns the backend-agnostic layout maths (margins, tick values).
 
 use bytemuck::{Pod, Zeroable};
-use rustyplot_core::Axes2d;
+use rustyplot_core::{Axes2d, BarPlacement, Side};
 
 /// Colour of spines and tick marks: a dark, neutral grey rather than pure
 /// black, matching the restrained "minimal" style (open box, no gridlines).
@@ -93,6 +93,29 @@ pub fn build_chrome(axes: &Axes2d) -> Vec<ChromeInstance> {
         ));
     }
 
+    instances
+}
+
+/// Outline and tick marks of one colorbar. Ticks point away from the plot,
+/// to the side the tick labels are on.
+pub fn build_colorbar_chrome(bar: &BarPlacement) -> Vec<ChromeInstance> {
+    let s = bar.strip;
+    let w = SPINE_WIDTH;
+    // The outline sits just outside the strip so the gradient is not covered.
+    let mut instances = vec![
+        ChromeInstance::new(s.x - w, s.y - w, s.width + 2.0 * w, w),
+        ChromeInstance::new(s.x - w, s.y + s.height, s.width + 2.0 * w, w),
+        ChromeInstance::new(s.x - w, s.y, w, s.height),
+        ChromeInstance::new(s.x + s.width, s.y, w, s.height),
+    ];
+    for (pos, _) in &bar.ticks {
+        instances.push(match bar.side {
+            Side::Right => ChromeInstance::new(s.x + s.width + w, pos - TICK_WIDTH / 2.0, TICK_LENGTH, TICK_WIDTH),
+            Side::Left => ChromeInstance::new(s.x - w - TICK_LENGTH, pos - TICK_WIDTH / 2.0, TICK_LENGTH, TICK_WIDTH),
+            Side::Top => ChromeInstance::new(pos - TICK_WIDTH / 2.0, s.y - w - TICK_LENGTH, TICK_WIDTH, TICK_LENGTH),
+            Side::Bottom => ChromeInstance::new(pos - TICK_WIDTH / 2.0, s.y + s.height + w, TICK_WIDTH, TICK_LENGTH),
+        });
+    }
     instances
 }
 

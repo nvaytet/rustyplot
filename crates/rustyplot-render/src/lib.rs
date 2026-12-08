@@ -8,11 +8,11 @@ mod image;
 mod text;
 
 use bytemuck::{Pod, Zeroable};
-use rustyplot_core::{Axes2d, Backend, LineStyle, Rect, Scene, ScatterSeries, View2d, Viewport};
+use rustyplot_core::{Artist, ArtistId, Axes2d, Backend, LineStyle, Rect, Scene, ScatterSeries, View2d, Viewport};
 use wgpu::util::DeviceExt;
 
 use chrome::ChromeInstance;
-use image::{Grid, ImageGpu, ImagePipeline};
+use image::{Grid, ImageGpu, ImagePipeline, gradient_values};
 use text::TextPipeline;
 
 #[derive(Debug)]
@@ -140,6 +140,16 @@ struct AxesGpu {
     /// unaffected).
     dash_phase_view: Option<(View2d, Rect)>,
     images: Vec<ImageGpu>,
+    bars: Vec<BarGpu>,
+}
+
+/// One colorbar's strip: a gradient image with a transform of its own, since
+/// it is drawn into the strip rather than the axes' plot area.
+struct BarGpu {
+    id: ArtistId,
+    uniform_buffer: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    images: Vec<ImageGpu>,
 }
 
 impl AxesGpu {
@@ -168,6 +178,7 @@ impl AxesGpu {
             line_instance_capacity: 0,
             dash_phase_view: None,
             images: Vec::new(),
+            bars: Vec::new(),
         }
     }
 }
@@ -683,6 +694,7 @@ impl Renderer {
         for (axes, gpu) in scene.axes.iter().zip(self.axes_gpu.iter_mut()) {
             self.image
                 .sync(&self.device, &self.queue, &mut gpu.images, Grid::of_axes(axes));
+            Self::sync_bars(&self.device, &self.queue, &self.image, &self.scatter_bind_group_layout, axes, gpu);
 
             let total: usize = axes.scatters().map(ScatterSeries::len).sum();
             let mut instances: Vec<PointInstance> = Vec::with_capacity(total);
@@ -758,6 +770,48 @@ impl Renderer {
         }
 
         self.uploaded_revision = Some(revision);
+    }
+
+    /// Bring one axes' colorbar strips in line with its colorbars. Only those
+    /// whose source is a grid are drawable; the rest get nothing.
+    fn sync_bars(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        image: &ImagePipeline,
+        layout: &wgpu::BindGroupLayout,
+        axes: &Axes2d,
+        gpu: &mut AxesGpu,
+    ) {
+        let mut old = std::mem::take(&mut gpu.bars);
+        for (id, bar) in &axes.colorbars {
+            if !matches!(axes.artist(bar.source), Some(Artist::Image(_) | Artist::Heatmap(_))) {
+                continue;
+            }
+            let mut slot = match old.iter().position(|b| b.id == *id) {
+                Some(i) => old.swap_remove(i),
+                None => {
+                    let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("colorbar uniforms"),
+                        contents: bytemuck::bytes_of(&Uniforms::new(&View2d::default(), Viewport::default())),
+                        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    });
+                    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("colorbar uniform bind group"),
+                        layout: layout,
+                        entries: &[wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: uniform_buffer.as_entire_binding(),
+                        }],
+                    });
+                    BarGpu { id: *id, uniform_buffer, bind_group, images: Vec::new() }
+                }
+            };
+            let z = gradient_values(bar.clim());
+            let grid = Grid::gradient(&z, bar.side.is_vertical(), bar.clim(), bar.cmap().index());
+            image
+                .sync(device, queue, &mut slot.images, [(*id, grid)].into_iter());
+            gpu.bars.push(slot);
+        }
     }
 
     /// Build every `LineInstance` for one axes, including the screen-space
@@ -898,12 +952,34 @@ impl Renderer {
             );
         }
 
+        for (axes, gpu) in scene.axes.iter().zip(self.axes_gpu.iter()) {
+            for placed in &axes.bars {
+                let Some(bar) = gpu.bars.iter().find(|b| b.id == placed.id) else {
+                    continue;
+                };
+                let (lo, hi) = placed.clim;
+                let view = if placed.side.is_vertical() {
+                    View2d::new(0.0, 1.0, lo, hi)
+                } else {
+                    View2d::new(lo, hi, 0.0, 1.0)
+                };
+                self.queue.write_buffer(
+                    &bar.uniform_buffer,
+                    0,
+                    bytemuck::bytes_of(&Uniforms::new(&view, placed.strip.viewport())),
+                );
+            }
+        }
+
         // Chrome (spines, ticks) for every axes, drawn with one instanced
         // buffer and one draw call: geometry is already in canvas-absolute
         // pixel coordinates, so a single "whole canvas" viewport covers it.
         let mut chrome_instances: Vec<ChromeInstance> = Vec::new();
         for axes in &scene.axes {
             chrome_instances.extend(chrome::build_chrome(axes));
+            for placed in &axes.bars {
+                chrome_instances.extend(chrome::build_colorbar_chrome(placed));
+            }
         }
         if let Some([x, y, w, h]) = self.marquee {
             chrome_instances.extend(chrome::build_marquee(x, y, w, h));
@@ -942,6 +1018,7 @@ impl Renderer {
         let mut text_buffers: Vec<(glyphon::Buffer, f32, f32, f32)> = Vec::new();
         for axes in &scene.axes {
             self.text.queue_axes(axes, &mut text_buffers);
+            self.text.queue_colorbars(axes, &mut text_buffers);
         }
 
         let view = frame
@@ -966,11 +1043,22 @@ impl Renderer {
         }
         let mut ylabel_draws: Vec<YLabelDraw> = Vec::new();
         let mut ylabel_textures: Vec<wgpu::Texture> = Vec::new();
+        // Where a rotated label goes: next to an axes' y axis, or centred on a point.
+        enum LabelAt<'a> {
+            YAxis(&'a Axes2d),
+            Centre(f32, f32),
+        }
+        let mut rotated: Vec<(&str, LabelAt)> = Vec::new();
         for axes in &scene.axes {
-            if axes.ylabel.is_empty() {
-                continue;
+            if !axes.ylabel.is_empty() {
+                rotated.push((&axes.ylabel, LabelAt::YAxis(axes)));
             }
-            let (buffer, w, h) = self.text.shape_ylabel(&axes.ylabel);
+            for placed in axes.bars.iter().filter(|p| p.side.is_vertical() && !p.label.is_empty()) {
+                rotated.push((&placed.label, LabelAt::Centre(placed.label_center.0, placed.label_center.1)));
+            }
+        }
+        for (text, at) in rotated {
+            let (buffer, w, h) = self.text.shape_ylabel(text);
             let mut ylabel_encoder =
                 self.device
                     .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1003,8 +1091,13 @@ impl Renderer {
             // Rotating 90° swaps width and height for the destination rect.
             let dest_width = h as f32;
             let dest_height = w as f32;
-            let x = self.text.ylabel_x(axes, dest_width);
-            let y = axes.rect.y + axes.rect.height / 2.0 - dest_height / 2.0;
+            let (x, y) = match at {
+                LabelAt::YAxis(axes) => (
+                    self.text.ylabel_x(axes, dest_width),
+                    axes.rect.y + axes.rect.height / 2.0 - dest_height / 2.0,
+                ),
+                LabelAt::Centre(cx, cy) => (cx - dest_width / 2.0, cy - dest_height / 2.0),
+            };
             let instance_buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("ylabel rotate instance"),
                 contents: bytemuck::bytes_of(&RotateInstance {
@@ -1093,6 +1186,23 @@ impl Renderer {
                     pass.set_pipeline(&self.scatter_pipeline);
                     pass.set_vertex_buffer(0, buffer.slice(..));
                     pass.draw(0..4, 0..gpu.instance_count);
+                }
+            }
+
+            // Colorbar strips: each is its own small viewport.
+            for (axes, gpu) in scene.axes.iter().zip(self.axes_gpu.iter()) {
+                for placed in &axes.bars {
+                    let Some(bar) = gpu.bars.iter().find(|b| b.id == placed.id) else {
+                        continue;
+                    };
+                    let (x, y, w, h) = self.scissor_rect(placed.strip);
+                    if w == 0 || h == 0 {
+                        continue;
+                    }
+                    pass.set_viewport(placed.strip.x, placed.strip.y, placed.strip.width, placed.strip.height, 0.0, 1.0);
+                    pass.set_scissor_rect(x, y, w, h);
+                    pass.set_bind_group(0, &bar.bind_group, &[]);
+                    self.image.draw(&mut pass, &bar.images);
                 }
             }
 

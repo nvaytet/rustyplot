@@ -122,13 +122,14 @@ class Figure(anywidget.AnyWidget):
         self._next_rev += 1
         return self._next_rev
 
-    def _add_artist(self, axes: int, kind: str, props: dict, buffers: dict) -> int:
+    def _add_artist(self, axes: int, kind: str, props: dict, buffers: dict, reframe: bool = True) -> int:
         """Append a new artist and return its id.
 
         A new artist reframes its axes to fit the data (the frontend
         autoscales on every add), so any explicit xlim/ylim meant for the
         previous contents is cleared here -- "last call wins", the rule
-        matplotlib applies between plotting and `set_xlim`.
+        matplotlib applies between plotting and `set_xlim`. Decorations that
+        draw no data (a colorbar) pass `reframe=False` and leave the view alone.
         """
         artist_id = self._next_artist_id
         self._next_artist_id += 1
@@ -142,9 +143,10 @@ class Figure(anywidget.AnyWidget):
         }
         with self.hold_sync():
             self._artists = [*self._artists, spec]
-            explicit = list(self._view_explicit)
-            explicit[axes] = False
-            self._view_explicit = explicit
+            if reframe:
+                explicit = list(self._view_explicit)
+                explicit[axes] = False
+                self._view_explicit = explicit
         return artist_id
 
     def _artist_spec(self, artist_id: int) -> dict:

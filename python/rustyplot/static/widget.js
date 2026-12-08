@@ -156,7 +156,7 @@ async function render({ model, el }) {
         }
     };
 
-    /** id -> {rev, axes} of every artist already pushed into the wasm `Plot`. */
+    /** id -> {rev, axes, kind} of every artist already pushed into the wasm `Plot`. */
     const applied = new Map();
 
     const pushArtist = (spec) => {
@@ -228,6 +228,20 @@ async function render({ model, el }) {
                     p.vmax ?? undefined
                 );
             }
+        } else if (spec.kind === "colorbar") {
+            const p = spec.props;
+            plot.set_colorbar(
+                spec.axes,
+                spec.id,
+                p.source,
+                p.side,
+                p.width,
+                p.width_fraction,
+                p.length,
+                p.length_fraction,
+                p.pad,
+                p.label
+            );
         } else {
             throw new Error(`unknown artist kind ${JSON.stringify(spec.kind)}`);
         }
@@ -245,10 +259,12 @@ async function render({ model, el }) {
         const specs = model.get("_artists");
         const explicit = model.get("_view_explicit");
         const live = new Set(specs.map((spec) => spec.id));
-        for (const [id, { axes }] of applied) {
+        for (const [id, { axes, kind }] of applied) {
             if (live.has(id)) continue;
             try {
-                plot.remove_artist(axes, id);
+                // A colorbar is a decoration, not in the axes' draw list.
+                if (kind === "colorbar") plot.remove_colorbar(axes, id);
+                else plot.remove_artist(axes, id);
             } catch (err) {
                 console.error("rustyplot could not remove an artist", err);
             }
@@ -260,8 +276,9 @@ async function render({ model, el }) {
             if (prev && prev.rev === spec.rev) continue;
             try {
                 pushArtist(spec);
-                applied.set(spec.id, { rev: spec.rev, axes: spec.axes });
-                if (!prev) added.add(spec.axes);
+                applied.set(spec.id, { rev: spec.rev, axes: spec.axes, kind: spec.kind });
+                // A colorbar adds no data, so it must not reframe the axes.
+                if (!prev && spec.kind !== "colorbar") added.add(spec.axes);
             } catch (err) {
                 console.error("rustyplot could not accept the artist data", err);
             }

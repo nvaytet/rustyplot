@@ -397,3 +397,22 @@ changes, with a reducer you control — not as per-frame rendering.
   missing-wasm-bundle error in `_figure.py` and the `_data.py` messages for the tone.
 - The notebook is the primary target. A feature that only works on the desktop is
   incomplete.
+
+## Colorbar design
+
+`ax.colorbar(artist, loc="right", orientation=None, width=14, length="100%", pad=8, label="")`.
+
+- **A colorbar is a decoration of its parent axes, not a separate Axes.** There is no
+  `cax` and no matplotlib-style fractional carving. Core reserves margin for it in
+  `Axes2d::layout`, outside the parent's own tick labels and labels, stacking outward.
+- **It reads `cmap` and `clim` from its source in core**, cached in `Colorbar` and
+  refreshed by `set_artist`, so changing the source needs no extra sync. A bar whose
+  source is missing or is not an image/heatmap takes no space and draws nothing.
+- **The bar is drawn as a 1-cell-wide gradient image** through the ordinary image
+  pipeline, so colormapping stays in the shader.
+- **`loc` uses legend-style names, never numeric codes.** Step 1 supports the outside
+  sides `right`, `left`, `top`, `bottom`; orientation follows the side and a conflicting
+  `orientation` is an error naming the `loc` to use. Sizes are pixels, or `"3%"` of the
+  plot rect in that direction.
+- **Deferred (step 2):** inside placement (`"upper right"`, `"center"`, ...) and tuple
+  `loc=(x, y)` in axes fractions; both overlay without reserving space.

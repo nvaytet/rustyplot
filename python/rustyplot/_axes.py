@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
-from ._artist import HeatmapArtist, ImageArtist, LineArtist, ScatterArtist
+from ._artist import (
+    ColorbarArtist,
+    HeatmapArtist,
+    ImageArtist,
+    LineArtist,
+    ScalarFieldArtist,
+    ScatterArtist,
+)
 from ._data import (
     COLORMAPS,
     ORIGINS,
@@ -10,9 +17,11 @@ from ._data import (
     check_clim,
     to_colors,
     to_extent,
+    to_colorbar_side,
     to_float32,
     to_heatmap_coords,
     to_image,
+    to_size,
     to_sizes,
 )
 
@@ -143,6 +152,66 @@ class Axes:
             {"z": data.tobytes()},
         )
         return ImageArtist(self._figure, artist_id, None if extent is None else resolved_extent)
+
+    def colorbar(
+        self,
+        artist: ScalarFieldArtist,
+        loc: str = "right",
+        orientation: str | None = None,
+        width=14,
+        length="100%",
+        pad: float = 8,
+        label: str = "",
+    ) -> ColorbarArtist:
+        """Show the colour scale of an image or heatmap beside this axes.
+
+        The bar takes its space from this axes, outside its tick labels, and
+        follows `artist`: changing its `cmap`, `vmin`, `vmax` or data changes
+        the bar.
+
+        - `loc`: `"right"` (default), `"left"`, `"top"` or `"bottom"`.
+        - `orientation`: follows `loc`; pass it only to say what you expect.
+        - `width`: thickness. Pixels, or a percentage of the plot area such as `"3%"`.
+        - `length`: size along the bar, in the same units, centred on the plot area.
+        - `pad`: gap in pixels between the axes' own decorations and the bar.
+
+        >>> img = ax.image(z)
+        >>> cb = ax.colorbar(img, label="temperature [K]")
+        >>> cb = ax.colorbar(img, loc="bottom", width="4%", length="60%")
+        """
+        if not isinstance(artist, ScalarFieldArtist):
+            raise TypeError(
+                "`colorbar` needs the artist returned by `ax.image` or `ax.heatmap`, "
+                f"got {type(artist).__name__}."
+            )
+        spec = artist._spec()
+        if spec["axes"] != self._index:
+            raise ValueError(
+                "that artist belongs to a different axes; call `colorbar` on the axes it is drawn in."
+            )
+        side = to_colorbar_side(loc, orientation)
+        width_px, width_fraction = to_size(width, "width")
+        length_px, length_fraction = to_size(length, "length")
+        pad = float(pad)
+        if not (pad >= 0 and pad < float("inf")):
+            raise ValueError(f"`pad` must be zero or more pixels, got {pad}.")
+        artist_id = self._figure._add_artist(
+            self._index,
+            "colorbar",
+            {
+                "source": spec["id"],
+                "side": side,
+                "width": width_px,
+                "width_fraction": width_fraction,
+                "length": length_px,
+                "length_fraction": length_fraction,
+                "pad": pad,
+                "label": str(label),
+            },
+            {},
+            reframe=False,
+        )
+        return ColorbarArtist(self._figure, artist_id)
 
     def heatmap(
         self,

@@ -99,6 +99,18 @@ impl<'a> Grid<'a> {
         }
     }
 
+    /// The colour scale of a colorbar as a one-cell-wide grid: `z` holds
+    /// [`gradient_values`], running up a vertical bar or along a horizontal one.
+    pub(crate) fn gradient(z: &'a [f32], vertical: bool, clim: (f32, f32), cmap: u32) -> Self {
+        let (lo, hi) = clim;
+        let (nx, ny, extent) = if vertical {
+            (1, z.len(), [0.0, 1.0, lo, hi])
+        } else {
+            (z.len(), 1, [lo, hi, 0.0, 1.0])
+        };
+        Self { z, nx, ny, extent, clim, cmap, flip: (false, false), coords: GridCoords::Uniform }
+    }
+
     /// The grid artists of one axes, in draw-list order.
     pub(crate) fn of_axes(axes: &'a Axes2d) -> impl Iterator<Item = (ArtistId, Grid<'a>)> {
         axes.artists.iter().filter_map(|(id, a)| match a {
@@ -117,6 +129,18 @@ impl<'a> Grid<'a> {
         }
     }
 
+}
+
+/// Texels in a colorbar's gradient: the resolution of the colormap table.
+const GRADIENT_STEPS: usize = LUT_WIDTH as usize;
+
+/// Cell-centre values spanning `clim`, so the gradient's cells map back to
+/// the colours the table holds.
+pub(crate) fn gradient_values(clim: (f32, f32)) -> Vec<f32> {
+    let (lo, hi) = (clim.0 as f64, clim.1 as f64);
+    (0..GRADIENT_STEPS)
+        .map(|i| (lo + (i as f64 + 0.5) / GRADIENT_STEPS as f64 * (hi - lo)) as f32)
+        .collect()
 }
 
 impl ImageParams {
@@ -796,5 +820,26 @@ mod tests {
         assert_eq!(at(2.9, 0.1), clear);
         assert!(close(at(0.4, 0.1), lut(Colormap::Viridis, 0)));
         assert!(close(at(2.6, 0.9), lut(Colormap::Viridis, 255)));
+    }
+
+    #[test]
+    fn a_colorbar_gradient_runs_from_low_to_high_along_its_bar() {
+        let z = gradient_values((-2.0, 6.0));
+        let (lo, hi) = (lut(Colormap::Magma, 0), lut(Colormap::Magma, 255));
+        let cmap = Colormap::Magma.index();
+
+        // Vertical: low at the bottom, so the last pixel row is the first colour.
+        let view = View2d::new(0.0, 1.0, -2.0, 6.0);
+        let Some(px) = render(Grid::gradient(&z, true, (-2.0, 6.0), cmap), view, 64, 512, wgpu::TextureFormat::Rgba8Unorm) else {
+            return;
+        };
+        assert!(close(px[0], hi) && close(px[511 * 64], lo), "{:?} {:?}", px[0], px[511 * 64]);
+
+        // Horizontal: low on the left.
+        let view = View2d::new(-2.0, 6.0, 0.0, 1.0);
+        let px = render(Grid::gradient(&z, false, (-2.0, 6.0), cmap), view, 512, 4, wgpu::TextureFormat::Rgba8Unorm).unwrap();
+        assert!(close(px[0], lo) && close(px[511], hi), "{:?} {:?}", px[0], px[511]);
+        // The middle of the bar is the middle of the colormap.
+        assert!(close(px[256], lut(Colormap::Magma, 128)), "{:?}", px[256]);
     }
 }

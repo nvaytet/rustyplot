@@ -682,3 +682,65 @@ def test_style_only_heatmap_updates_leave_the_coordinate_buffers_alone():
     assert after["buffers"]["x"] is before["x"] and after["props"]["coord_shape"] == [5, 4]
     hm.z = np.ones((4, 3))
     assert artists(fig)[0]["buffers"]["x"] is before["x"]
+
+
+def _hm_axes():
+    fig, ax = rp.subplots()
+    return fig, ax, ax.image(np.random.default_rng(0).random((4, 5)))
+
+
+def test_colorbar_adds_a_bufferless_artist_that_references_its_source():
+    fig, ax, img = _hm_axes()
+    cb = ax.colorbar(img, label="T [K]")
+    (spec,) = artists(fig, "colorbar")
+    assert spec["buffers"] == {}
+    assert spec["props"]["source"] == artists(fig, "image")[0]["id"]
+    assert (cb.loc, cb.orientation, cb.label, cb.width, cb.length, cb.pad) == (
+        "right", "vertical", "T [K]", 14, "100%", 8,
+    )
+
+
+def test_colorbar_sizes_accept_pixels_and_percentages():
+    fig, ax, img = _hm_axes()
+    cb = ax.colorbar(img, loc="bottom", width="3%", length=120)
+    props = artists(fig, "colorbar")[0]["props"]
+    assert props["width"] == pytest.approx(0.03) and props["width_fraction"]
+    assert props["length"] == 120 and not props["length_fraction"]
+    assert cb.width == "3%" and cb.orientation == "horizontal"
+    cb.set(width=20, label="x")
+    assert (cb.width, cb.label) == (20, "x")
+
+
+@pytest.mark.parametrize("bad", ["wide", 0, -3, "0%", float("nan")])
+def test_colorbar_rejects_bad_sizes(bad):
+    _, ax, img = _hm_axes()
+    with pytest.raises(ValueError, match="width"):
+        ax.colorbar(img, width=bad)
+
+
+def test_colorbar_rejects_bad_placement_with_advice():
+    _, ax, img = _hm_axes()
+    with pytest.raises(ValueError, match="not supported yet"):
+        ax.colorbar(img, loc="upper right")
+    with pytest.raises(ValueError, match="loc='bottom'"):
+        ax.colorbar(img, loc="right", orientation="horizontal")
+    ax.colorbar(img, loc="top", orientation="horizontal")
+
+
+def test_colorbar_needs_a_grid_artist_on_this_axes():
+    fig, ax = rp.subplots(1, 2)
+    pts = ax[0].scatter([0, 1], [0, 1])
+    with pytest.raises(TypeError, match="ax.image"):
+        ax[0].colorbar(pts)
+    img = ax[1].image(np.zeros((2, 2)))
+    with pytest.raises(ValueError, match="different axes"):
+        ax[0].colorbar(img)
+
+
+def test_colorbar_keeps_an_explicit_view_and_can_be_removed():
+    fig, ax, img = _hm_axes()
+    ax.xlim = (0, 1)
+    cb = ax.colorbar(img)
+    assert fig._view_explicit == [True]
+    cb.remove()
+    assert not artists(fig, "colorbar")

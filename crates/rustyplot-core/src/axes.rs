@@ -4,6 +4,7 @@
 //! grid, not a rewrite of the plot area.
 
 use crate::artist::{Artist, ArtistId};
+use crate::colorbar::{BarDecor, BarPlacement, Colorbar, Side};
 use crate::image::ImageSeries;
 use crate::scene::{LineSeries, ScatterSeries};
 use crate::ticks::nice_ticks;
@@ -22,8 +23,8 @@ pub const AXIS_LABEL_FONT_SIZE: f32 = 13.0;
 pub const TITLE_FONT_SIZE: f32 = 15.0;
 const CHAR_WIDTH_FACTOR: f32 = 0.62;
 const LINE_HEIGHT_FACTOR: f32 = 1.3;
-const TICK_LENGTH: f32 = 4.0;
-const TICK_LABEL_GAP: f32 = 3.0;
+pub(crate) const TICK_LENGTH: f32 = 4.0;
+pub(crate) const TICK_LABEL_GAP: f32 = 3.0;
 const FIGURE_PADDING: f32 = 8.0;
 
 /// Tick labels reserve at least this many characters of width, so the plot
@@ -35,11 +36,11 @@ fn min_label_width() -> f32 {
     MIN_TICK_LABEL_CHARS as f32 * TICK_FONT_SIZE * CHAR_WIDTH_FACTOR
 }
 
-fn text_width(text: &str, font_size: f32) -> f32 {
+pub(crate) fn text_width(text: &str, font_size: f32) -> f32 {
     text.chars().count() as f32 * font_size * CHAR_WIDTH_FACTOR
 }
 
-fn line_height(font_size: f32) -> f32 {
+pub(crate) fn line_height(font_size: f32) -> f32 {
     font_size * LINE_HEIGHT_FACTOR
 }
 
@@ -55,8 +56,14 @@ pub struct Axes2d {
     pub title: String,
     pub xlabel: String,
     pub ylabel: String,
-    /// Pixel rect of the plot area (inside the spines), set by [`Layout::compute`].
+    /// Pixel rect of the plot area (inside the spines), set by [`Axes2d::layout`].
     pub rect: Rect,
+    /// Colorbars attached to this axes. Ids share the artists' id space, but
+    /// a colorbar is not in the draw list: it lives outside the plot area.
+    /// Mutate through [`Axes2d::set_colorbar`] and [`Axes2d::remove_colorbar`].
+    pub colorbars: Vec<(ArtistId, Colorbar)>,
+    /// Where each drawable colorbar sits, set by [`Axes2d::layout`].
+    pub bars: Vec<BarPlacement>,
 }
 
 impl Default for Axes2d {
@@ -69,6 +76,8 @@ impl Default for Axes2d {
             xlabel: String::new(),
             ylabel: String::new(),
             rect: Rect::default(),
+            colorbars: Vec::new(),
+            bars: Vec::new(),
         }
     }
 }
@@ -88,7 +97,7 @@ impl Axes2d {
     pub fn set_artist(&mut self, id: ArtistId, artist: impl Into<Artist>) -> bool {
         self.next_id = self.next_id.max(id.0 + 1);
         let artist = artist.into();
-        match self.artists.iter_mut().find(|(i, _)| *i == id) {
+        let is_new = match self.artists.iter_mut().find(|(i, _)| *i == id) {
             Some((_, slot)) => {
                 *slot = artist;
                 false
@@ -97,6 +106,56 @@ impl Axes2d {
                 self.artists.push((id, artist));
                 true
             }
+        };
+        self.refresh_colorbars_of(id);
+        is_new
+    }
+
+    /// Attach a colorbar under `id`, or replace the one with that id.
+    pub fn set_colorbar(&mut self, id: ArtistId, bar: Colorbar) {
+        self.next_id = self.next_id.max(id.0 + 1);
+        match self.colorbars.iter_mut().find(|(i, _)| *i == id) {
+            Some((_, slot)) => *slot = bar,
+            None => self.colorbars.push((id, bar)),
+        }
+        self.refresh_colorbars();
+    }
+
+    /// Remove a colorbar, returning whether it existed.
+    pub fn remove_colorbar(&mut self, id: ArtistId) -> bool {
+        let before = self.colorbars.len();
+        self.colorbars.retain(|(i, _)| *i != id);
+        self.colorbars.len() != before
+    }
+
+    /// Re-read colormap and limits from each colorbar's source. Done by
+    /// [`Axes2d::set_artist`] and [`Axes2d::set_colorbar`]; call it after
+    /// changing an image or heatmap through [`Axes2d::artist_mut`].
+    pub fn refresh_colorbars(&mut self) {
+        for k in 0..self.colorbars.len() {
+            let source = self.colorbars[k].1.source;
+            self.refresh_colorbar(k, source);
+        }
+    }
+
+    fn refresh_colorbars_of(&mut self, source: ArtistId) {
+        for k in 0..self.colorbars.len() {
+            if self.colorbars[k].1.source == source {
+                self.refresh_colorbar(k, source);
+            }
+        }
+    }
+
+    fn refresh_colorbar(&mut self, k: usize, source: ArtistId) {
+        let scale = match self.artist(source) {
+            Some(Artist::Image(i)) => Some((i.clim(), i.cmap)),
+            Some(Artist::Heatmap(h)) => Some((h.clim(), h.cmap)),
+            _ => None,
+        };
+        if let Some((clim, cmap)) = scale {
+            let bar = &mut self.colorbars[k].1;
+            bar.clim = clim;
+            bar.cmap = cmap;
         }
     }
 
@@ -258,13 +317,140 @@ impl Axes2d {
 
     /// Compute `self.rect` from `cell`, the pixel rect this axes owns within
     /// the figure grid, reserving space for ticks and labels.
+    ///
+    /// Colorbars stack outside the axes' own decorations, each reserving
+    /// `pad + width + ticks + label` on its side. A width given as a fraction
+    /// of the plot rect depends on the rect it shrinks, which is solved for.
     pub fn layout(&mut self, cell: Rect) {
-        let (left, right, top, bottom) = self.margins();
+        let (l, r, t, b) = self.margins();
+        let drawable: Vec<(ArtistId, &Colorbar, BarDecor)> = self
+            .colorbars
+            .iter()
+            .filter(|(_, c)| matches!(self.artist(c.source), Some(Artist::Image(_) | Artist::Heatmap(_))))
+            .map(|(id, c)| (*id, c, BarDecor::measure(c)))
+            .collect();
+
+        let stack = |side: Side, across: f32| -> f32 {
+            drawable
+                .iter()
+                .filter(|(_, c, _)| c.side == side)
+                .map(|(_, c, d)| c.pad + c.thickness.resolve(across) + d.total)
+                .sum()
+        };
+        let has = |side: Side| drawable.iter().any(|(_, c, _)| c.side == side);
+        // Right margin keeps room for the last x tick label's overhang.
+        let right_margin = |w: f32| {
+            if has(Side::Right) {
+                FIGURE_PADDING + (r - FIGURE_PADDING).max(stack(Side::Right, w))
+            } else {
+                r
+            }
+        };
+        let width = solve_extent(cell.width, |w| l + stack(Side::Left, w) + right_margin(w));
+        let height = solve_extent(cell.height, |h| t + stack(Side::Top, h) + b + stack(Side::Bottom, h));
+        let (left, right) = (l + stack(Side::Left, width), right_margin(width));
+        let (top, bottom) = (t + stack(Side::Top, height), b + stack(Side::Bottom, height));
         self.rect = cell.shrink(left, right, top, bottom);
+        let rect = self.rect;
+
+        // Bars stack outward from the edge of the axes' own decorations.
+        let mut cursor = |side: Side| match side {
+            Side::Right => rect.x + rect.width,
+            Side::Left => rect.x - (l - FIGURE_PADDING),
+            Side::Top => rect.y - (t - FIGURE_PADDING),
+            Side::Bottom => rect.y + rect.height + (b - FIGURE_PADDING),
+        };
+        let mut cursors = Side::ALL.map(&mut cursor);
+        let mut placements = Vec::with_capacity(drawable.len());
+        for (id, c, decor) in &drawable {
+            let slot = Side::ALL.iter().position(|s| *s == c.side).unwrap();
+            let at = cursors[slot];
+            let vertical = c.side.is_vertical();
+            let (across, along_whole) = if vertical { (rect.width, rect.height) } else { (rect.height, rect.width) };
+            let thick = c.thickness.resolve(across);
+            let long = c.length.resolve(along_whole);
+            let (strip, next) = match c.side {
+                Side::Right => {
+                    let x = at + c.pad;
+                    (Rect::new(x, rect.y + (rect.height - long) / 2.0, thick, long), x + thick + decor.total)
+                }
+                Side::Left => {
+                    let x = at - c.pad - thick;
+                    (Rect::new(x, rect.y + (rect.height - long) / 2.0, thick, long), x - decor.total)
+                }
+                Side::Top => {
+                    let y = at - c.pad - thick;
+                    (Rect::new(rect.x + (rect.width - long) / 2.0, y, long, thick), y - decor.total)
+                }
+                Side::Bottom => {
+                    let y = at + c.pad;
+                    (Rect::new(rect.x + (rect.width - long) / 2.0, y, long, thick), y + thick + decor.total)
+                }
+            };
+            cursors[slot] = next;
+
+            let (lo, hi) = c.clim;
+            let ticks = decor
+                .ticks
+                .iter()
+                .map(|(v, s)| {
+                    let f = (v - lo) / (hi - lo);
+                    let pos = if vertical { strip.y + strip.height * (1.0 - f) } else { strip.x + strip.width * f };
+                    (pos, s.clone())
+                })
+                .collect();
+            // Half a line past the tick labels, which sit between strip and label.
+            let half = line_height(AXIS_LABEL_FONT_SIZE) / 2.0;
+            let beside = TICK_LENGTH
+                + TICK_LABEL_GAP
+                + if vertical { decor.label_width } else { line_height(TICK_FONT_SIZE) }
+                + TICK_LABEL_GAP
+                + half;
+            let label_center = match c.side {
+                Side::Right => (strip.x + strip.width + beside, strip.y + strip.height / 2.0),
+                Side::Left => (strip.x - beside, strip.y + strip.height / 2.0),
+                Side::Top => (strip.x + strip.width / 2.0, strip.y - beside),
+                Side::Bottom => (strip.x + strip.width / 2.0, strip.y + strip.height + beside),
+            };
+            placements.push(BarPlacement {
+                id: *id,
+                side: c.side,
+                strip,
+                clim: c.clim,
+                cmap: c.cmap,
+                ticks,
+                label: c.label.clone(),
+                label_center,
+            });
+        }
+        self.bars = placements;
     }
 }
 
-fn axis_ticks(min: f32, max: f32) -> (Vec<f32>, Vec<String>) {
+/// The plot-rect extent `r` along one direction that fills `total` pixels
+/// once the margins for that extent, `margin(r)`, are taken off. Margins only
+/// grow with `r` (a bar's width may be a fraction of it), so this bisects.
+fn solve_extent(total: f32, margin: impl Fn(f32) -> f32) -> f32 {
+    let (mut lo, mut hi) = (0.0, total.max(0.0));
+    let fixed = margin(0.0);
+    if total - fixed <= 0.0 {
+        return 0.0;
+    }
+    if margin(total) == fixed {
+        return total - fixed;
+    }
+    for _ in 0..40 {
+        let mid = (lo + hi) / 2.0;
+        if total - margin(mid) - mid > 0.0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+pub(crate) fn axis_ticks(min: f32, max: f32) -> (Vec<f32>, Vec<String>) {
     let ticks = nice_ticks(min, max, TARGET_TICK_COUNT);
     let labels = if ticks.len() >= 2 {
         crate::ticks::format_ticks(&ticks, ticks[1] - ticks[0])
@@ -277,6 +463,7 @@ fn axis_ticks(min: f32, max: f32) -> (Vec<f32>, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::colorbar::Size;
 
     #[test]
     fn layout_shrinks_cell_by_margins() {
@@ -437,5 +624,144 @@ mod tests {
         axes.autoscale(0.05);
         assert_eq!((axes.view.x_min, axes.view.x_max), (0.0, 10.0));
         assert_eq!((axes.view.y_min, axes.view.y_max), (5.0, 7.0));
+    }
+
+    fn with_bar(side: Side, tweak: impl FnOnce(&mut Colorbar)) -> Axes2d {
+        let mut axes = Axes2d::default();
+        let img = axes.push(ImageSeries::new((0..6).map(|v| v as f32).collect(), 3, 2));
+        let mut bar = Colorbar::new(img, side);
+        tweak(&mut bar);
+        axes.set_colorbar(ArtistId(50), bar);
+        axes.layout(Rect::new(0.0, 0.0, 600.0, 400.0));
+        axes
+    }
+
+    #[test]
+    fn a_bar_beside_the_plot_takes_its_width_out_of_the_plot_rect() {
+        let mut plain = Axes2d::default();
+        plain.layout(Rect::new(0.0, 0.0, 600.0, 400.0));
+        let axes = with_bar(Side::Right, |_| {});
+        let bar = &axes.bars[0];
+        assert!(axes.rect.width < plain.rect.width);
+        assert_eq!((axes.rect.x, axes.rect.y, axes.rect.height), (plain.rect.x, plain.rect.y, plain.rect.height));
+        // Flush with the plot's top and bottom, one pad to the right of it.
+        assert_eq!(bar.strip.height, axes.rect.height);
+        assert_eq!(bar.strip.y, axes.rect.y);
+        assert_eq!(bar.strip.x, axes.rect.x + axes.rect.width + 8.0);
+        assert_eq!(bar.strip.width, 14.0);
+        // Room is left to its right for tick labels and the figure padding.
+        assert!(bar.strip.x + bar.strip.width + TICK_LENGTH + TICK_LABEL_GAP + FIGURE_PADDING <= 600.0);
+    }
+
+    #[test]
+    fn a_fractional_width_is_a_fraction_of_the_plot_rect_it_leaves() {
+        let axes = with_bar(Side::Right, |b| b.thickness = Size::Fraction(0.1));
+        let bar = &axes.bars[0];
+        assert!((bar.strip.width - 0.1 * axes.rect.width).abs() < 0.01, "{} {}", bar.strip.width, axes.rect.width);
+        let axes = with_bar(Side::Bottom, |b| {
+            b.thickness = Size::Fraction(0.05);
+            b.length = Size::Fraction(0.5);
+        });
+        let bar = &axes.bars[0];
+        assert!((bar.strip.height - 0.05 * axes.rect.height).abs() < 0.01);
+        // Centred along the plot, half as long.
+        assert!((bar.strip.width - axes.rect.width / 2.0).abs() < 1e-3);
+        assert!((bar.strip.x + bar.strip.width / 2.0 - (axes.rect.x + axes.rect.width / 2.0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn bars_on_every_side_sit_outside_the_axes_decorations() {
+        let mut axes = Axes2d {
+            title: "t".into(),
+            xlabel: "x".into(),
+            ylabel: "y".into(),
+            ..Default::default()
+        };
+        let img = axes.push(ImageSeries::new(vec![0.0, 1.0], 2, 1));
+        for (k, side) in Side::ALL.into_iter().enumerate() {
+            let mut bar = Colorbar::new(img, side);
+            bar.label = "c".into();
+            axes.set_colorbar(ArtistId(10 + k as u32), bar);
+        }
+        let cell = Rect::new(0.0, 0.0, 600.0, 400.0);
+        axes.layout(cell);
+        let by = |s: Side| axes.bars.iter().find(|b| b.side == s).unwrap().strip;
+        let r = axes.rect;
+        assert!(by(Side::Right).x > r.x + r.width);
+        assert!(by(Side::Left).x + by(Side::Left).width < r.x - 40.0, "clears the y tick labels");
+        assert!(by(Side::Top).y + by(Side::Top).height < r.y - 15.0, "clears the title");
+        assert!(by(Side::Bottom).y > r.y + r.height + 30.0, "clears ticks and xlabel");
+        for b in &axes.bars {
+            let s = b.strip;
+            assert!(s.x >= 0.0 && s.y >= 0.0 && s.x + s.width <= cell.width && s.y + s.height <= cell.height);
+            let (cx, cy) = b.label_center;
+            let half = line_height(AXIS_LABEL_FONT_SIZE) / 2.0;
+            assert!(cx - half >= 0.0 && cy - half >= 0.0 && cx + half <= cell.width && cy + half <= cell.height, "{:?}", b.side);
+        }
+    }
+
+    #[test]
+    fn bars_stack_and_a_bar_without_a_grid_source_takes_no_space() {
+        let mut axes = Axes2d::default();
+        let img = axes.push(ImageSeries::new(vec![0.0, 1.0], 2, 1));
+        let dot = axes.push(ScatterSeries::new(vec![0.0], vec![0.0], 1.0, [0.0; 4]));
+        axes.set_colorbar(ArtistId(10), Colorbar::new(img, Side::Right));
+        axes.set_colorbar(ArtistId(11), Colorbar::new(img, Side::Right));
+        axes.set_colorbar(ArtistId(12), Colorbar::new(dot, Side::Right));
+        axes.set_colorbar(ArtistId(13), Colorbar::new(ArtistId(99), Side::Left));
+        axes.layout(Rect::new(0.0, 0.0, 600.0, 400.0));
+        assert_eq!(axes.bars.len(), 2);
+        assert!(axes.bars[1].strip.x > axes.bars[0].strip.x + axes.bars[0].strip.width);
+        let mut plain = Axes2d::default();
+        plain.layout(Rect::new(0.0, 0.0, 600.0, 400.0));
+        assert_eq!(axes.rect.x, plain.rect.x, "the left bar has no source");
+    }
+
+    #[test]
+    fn bar_ticks_follow_the_sources_limits_and_colormap() {
+        let mut axes = with_bar(Side::Right, |_| {});
+        let bar = axes.bars[0].clone();
+        assert_eq!(bar.clim, (0.0, 5.0));
+        let labels: Vec<_> = bar.ticks.iter().map(|(_, s)| s.as_str()).collect();
+        assert_eq!(labels, ["0", "1", "2", "3", "4", "5"]);
+        // Higher values are nearer the top; the ends meet the strip's ends.
+        assert!((bar.ticks[0].0 - (bar.strip.y + bar.strip.height)).abs() < 1e-3);
+        assert!((bar.ticks[5].0 - bar.strip.y).abs() < 1e-3);
+
+        if let Some(Artist::Image(i)) = axes.artist_mut(ArtistId(0)) {
+            i.vmin = Some(-10.0);
+            i.vmax = Some(10.0);
+            i.cmap = crate::Colormap::Magma;
+        }
+        axes.refresh_colorbars();
+        axes.layout(Rect::new(0.0, 0.0, 600.0, 400.0));
+        assert_eq!(axes.bars[0].clim, (-10.0, 10.0));
+        assert_eq!(axes.bars[0].cmap, crate::Colormap::Magma);
+    }
+
+    #[test]
+    fn replacing_the_source_updates_the_bar_without_a_refresh_call() {
+        let mut axes = with_bar(Side::Right, |_| {});
+        let mut img = ImageSeries::new(vec![0.0, 100.0], 2, 1);
+        img.cmap = crate::Colormap::Gray;
+        axes.set_artist(ArtistId(0), img);
+        axes.layout(Rect::new(0.0, 0.0, 600.0, 400.0));
+        assert_eq!(axes.bars[0].clim, (0.0, 100.0));
+        assert_eq!(axes.bars[0].cmap, crate::Colormap::Gray);
+        assert!(axes.remove_colorbar(ArtistId(50)));
+        assert!(!axes.remove_colorbar(ArtistId(50)));
+    }
+
+    #[test]
+    fn bad_sizes_are_rejected_with_advice() {
+        let mut bar = Colorbar::new(ArtistId(0), Side::Right);
+        assert!(bar.validate().is_ok());
+        bar.thickness = Size::Px(0.0);
+        assert!(bar.validate().unwrap_err().to_string().contains("width"));
+        bar.thickness = Size::Fraction(f32::NAN);
+        assert!(bar.validate().unwrap_err().to_string().contains("\"3%\""));
+        bar.thickness = Size::Px(5.0);
+        bar.pad = -1.0;
+        assert!(bar.validate().unwrap_err().to_string().contains("pad"));
     }
 }

@@ -24,8 +24,10 @@ from ._data import (
     to_colors,
     to_extent,
     to_float32,
+    format_size,
     to_heatmap_coords,
     to_image,
+    to_size,
     to_sizes,
     to_xy,
 )
@@ -441,4 +443,80 @@ class HeatmapArtist(ScalarFieldArtist):
             },
             buffers=buffers,
         )
+        return self
+
+
+class ColorbarArtist(Artist):
+    """A colorbar, returned by [`Axes.colorbar`][rustyplot.Axes.colorbar].
+
+    It follows its source artist: changing the source's `cmap`, `vmin`, `vmax`
+    or data changes the bar. It is a decoration of the axes, so `remove()`
+    drops the bar and gives its space back to the plot.
+    """
+
+    def _props(self) -> dict:
+        return self._spec()["props"]
+
+    @property
+    def loc(self) -> str:
+        """The side of the axes the bar sits on."""
+        return self._props()["side"]
+
+    @property
+    def orientation(self) -> str:
+        return "vertical" if self.loc in ("right", "left") else "horizontal"
+
+    @property
+    def label(self) -> str:
+        return self._props()["label"]
+
+    @label.setter
+    def label(self, value: str) -> None:
+        self.set(label=value)
+
+    @property
+    def width(self) -> float | str:
+        """Thickness: pixels, or a percentage string such as `"3%"`."""
+        p = self._props()
+        return format_size(p["width"], p["width_fraction"])
+
+    @width.setter
+    def width(self, value) -> None:
+        self.set(width=value)
+
+    @property
+    def length(self) -> float | str:
+        """Size along the bar: pixels, or a percentage string of the plot area."""
+        p = self._props()
+        return format_size(p["length"], p["length_fraction"])
+
+    @length.setter
+    def length(self, value) -> None:
+        self.set(length=value)
+
+    @property
+    def pad(self) -> float:
+        """Gap in pixels between the axes' own decorations and the bar."""
+        return self._props()["pad"]
+
+    @pad.setter
+    def pad(self, value: float) -> None:
+        self.set(pad=value)
+
+    def set(self, *, label=_UNSET, width=_UNSET, length=_UNSET, pad=_UNSET):
+        """Change several properties in one update, and so one redraw."""
+        props = {}
+        if label is not _UNSET:
+            props["label"] = str(label)
+        for name, value in (("width", width), ("length", length)):
+            if value is not _UNSET:
+                amount, fraction = to_size(value, name)
+                props[name] = amount
+                props[f"{name}_fraction"] = fraction
+        if pad is not _UNSET:
+            pad = float(pad)
+            if not (np.isfinite(pad) and pad >= 0):
+                raise ValueError(f"`pad` must be zero or more pixels, got {pad}.")
+            props["pad"] = pad
+        self._figure._update_artist(self._id, props=props)
         return self

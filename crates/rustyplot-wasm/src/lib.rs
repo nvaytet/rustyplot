@@ -6,8 +6,8 @@
 #![cfg(target_arch = "wasm32")]
 
 use rustyplot_core::{
-    Artist, ArtistId, Backend, Colormap, HeatmapSeries, ImageSeries, Interaction, Origin, Line, LineSeries, LineStyle, Marker, MarkerStyle,
-    Scene, ScatterSeries, View2d, Viewport,
+    Artist, ArtistId, Backend, Colorbar, Colormap, HeatmapSeries, ImageSeries, Interaction, Origin, Line, LineSeries, LineStyle, Marker, MarkerStyle,
+    Scene, ScatterSeries, Side, Size, View2d, Viewport,
 };
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
@@ -328,6 +328,52 @@ impl Plot {
         heatmap.vmin = vmin;
         heatmap.vmax = vmax;
         self.set_artist(axes, id, Artist::Heatmap(heatmap))
+    }
+
+    /// Insert or replace the colorbar `id` on one axes. It shows the colours
+    /// of artist `source`, which must be an image or heatmap on that axes
+    /// (otherwise nothing is drawn). `side` is `"right"`, `"left"`, `"top"` or
+    /// `"bottom"`. Sizes are pixels, or fractions of the plot rect when the
+    /// matching `*_fraction` flag is set.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_colorbar(
+        &mut self,
+        axes: usize,
+        id: u32,
+        source: u32,
+        side: &str,
+        width: f32,
+        width_fraction: bool,
+        length: f32,
+        length_fraction: bool,
+        pad: f32,
+        label: String,
+    ) -> Result<(), JsError> {
+        let idx = axes_index(&self.scene, axes)?;
+        let side = Side::from_name(side).ok_or_else(|| {
+            JsError::new(&format!("colorbar side must be one of {}, got {side:?}", Side::names()))
+        })?;
+        let size = |v, fraction| if fraction { Size::Fraction(v) } else { Size::Px(v) };
+        let mut bar = Colorbar::new(ArtistId(source), side);
+        bar.thickness = size(width, width_fraction);
+        bar.length = size(length, length_fraction);
+        bar.pad = pad;
+        bar.label = label;
+        bar.validate().map_err(|e| JsError::new(&e.to_string()))?;
+        self.scene.axes[idx].set_colorbar(ArtistId(id), bar);
+        self.revision += 1;
+        self.renderer.upload(&self.scene, self.revision);
+        Ok(())
+    }
+
+    /// Remove a colorbar. Unknown ids are ignored, as for `remove_artist`.
+    pub fn remove_colorbar(&mut self, axes: usize, id: u32) -> Result<(), JsError> {
+        let idx = axes_index(&self.scene, axes)?;
+        if self.scene.axes[idx].remove_colorbar(ArtistId(id)) {
+            self.revision += 1;
+            self.renderer.upload(&self.scene, self.revision);
+        }
+        Ok(())
     }
 
     /// Remove an artist. Unknown ids are ignored, so a removal that races
