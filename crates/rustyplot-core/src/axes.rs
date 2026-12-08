@@ -5,7 +5,7 @@
 
 use crate::artist::{Artist, ArtistId};
 use crate::colorbar::{BarDecor, BarPlacement, Colorbar, Side};
-use crate::image::ImageSeries;
+use crate::image::{Colormap, ImageSeries};
 use crate::scene::{LineSeries, ScatterSeries};
 use crate::ticks::nice_ticks;
 use crate::view::{Rect, View2d};
@@ -149,15 +149,31 @@ impl Axes2d {
     }
 
     fn refresh_colorbar(&mut self, k: usize, source: ArtistId) {
-        let scale = match self.artist(source) {
-            Some(Artist::Image(i)) => Some((i.clim(), i.cmap)),
-            Some(Artist::Heatmap(h)) => Some((h.clim(), h.cmap)),
-            _ => None,
-        };
-        if let Some((clim, cmap)) = scale {
+        if let Some((clim, cmap)) = self.colour_scale(source) {
             let bar = &mut self.colorbars[k].1;
             bar.clim = clim;
             bar.cmap = cmap;
+        }
+    }
+
+    /// The `(clim, colormap)` an artist maps its values through, or `None`
+    /// when it has none: not a grid, or a scatter coloured directly. This
+    /// scans the data for an unset limit, so layout uses [`Self::has_colour_scale`].
+    pub fn colour_scale(&self, id: ArtistId) -> Option<((f32, f32), Colormap)> {
+        match self.artist(id)? {
+            Artist::Image(i) => Some((i.clim(), i.cmap)),
+            Artist::Heatmap(h) => Some((h.clim(), h.cmap)),
+            Artist::Scatter(s) => s.clim().map(|c| (c, s.cmap)),
+            _ => None,
+        }
+    }
+
+    /// Whether `id` has a colour scale, without computing it.
+    pub fn has_colour_scale(&self, id: ArtistId) -> bool {
+        match self.artist(id) {
+            Some(Artist::Image(_) | Artist::Heatmap(_)) => true,
+            Some(Artist::Scatter(s)) => s.values.is_some(),
+            _ => false,
         }
     }
 
@@ -328,7 +344,7 @@ impl Axes2d {
         let mut drawable: Vec<(ArtistId, &Colorbar, BarDecor)> = self
             .colorbars
             .iter()
-            .filter(|(_, c)| matches!(self.artist(c.source), Some(Artist::Image(_) | Artist::Heatmap(_))))
+            .filter(|(_, c)| self.has_colour_scale(c.source))
             .map(|(id, c)| (*id, c, BarDecor::measure(c)))
             .collect();
 
@@ -818,5 +834,38 @@ mod tests {
         let short = with_bar(Side::Bottom, |b| b.length = Size::Px(40.0));
         assert!(short.bars[0].ticks.len() < long.bars[0].ticks.len());
         assert!(short.bars[0].ticks.len() >= 1);
+    }
+
+    #[test]
+    fn a_colormapped_scatter_can_source_a_colorbar_but_a_plain_one_cannot() {
+        let mut axes = Axes2d::default();
+        let mut pts = ScatterSeries::new(vec![0.0, 1.0], vec![0.0, 1.0], 4.0, [0.0; 4]);
+        pts.values = Some(vec![10.0, 20.0]);
+        pts.cmap = Colormap::Magma;
+        let id = axes.push(pts.clone());
+        axes.set_colorbar(ArtistId(50), Colorbar::new(id, Side::Right));
+        axes.layout(Rect::new(0.0, 0.0, 600.0, 400.0));
+        assert_eq!(axes.bars.len(), 1);
+        assert_eq!((axes.bars[0].clim, axes.bars[0].cmap), ((10.0, 20.0), Colormap::Magma));
+
+        pts.vmax = Some(40.0);
+        axes.set_artist(id, Artist::Scatter(pts.clone()));
+        axes.layout(Rect::new(0.0, 0.0, 600.0, 400.0));
+        assert_eq!(axes.bars[0].clim, (10.0, 40.0));
+
+        pts.values = None;
+        axes.set_artist(id, Artist::Scatter(pts));
+        axes.layout(Rect::new(0.0, 0.0, 600.0, 400.0));
+        assert!(axes.bars.is_empty());
+    }
+
+    #[test]
+    fn scatter_values_must_match_the_point_count() {
+        let mut pts = ScatterSeries::new(vec![0.0, 1.0], vec![0.0, 1.0], 4.0, [0.0; 4]);
+        pts.values = Some(vec![1.0]);
+        assert!(pts.validate().is_err());
+        pts.values = Some(vec![1.0, 2.0]);
+        pts.color.clear();
+        assert!(pts.validate().is_ok());
     }
 }

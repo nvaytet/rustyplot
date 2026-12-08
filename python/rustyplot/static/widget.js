@@ -162,13 +162,18 @@ async function render({ model, el }) {
     const pushArtist = (spec) => {
         const b = spec.buffers;
         if (spec.kind === "scatter") {
+            const p = spec.props;
             plot.set_scatter(
                 spec.axes,
                 spec.id,
                 asFloat32(b.x),
                 asFloat32(b.y),
                 asFloat32(b.size),
-                asFloat32(b.color)
+                asFloat32(b.color),
+                asFloat32(b.values),
+                p.cmap,
+                p.vmin ?? undefined,
+                p.vmax ?? undefined
             );
         } else if (spec.kind === "line") {
             const p = spec.props;

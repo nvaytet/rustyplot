@@ -8,12 +8,29 @@ struct Uniforms {
     _pad: vec2<f32>,
 };
 
+// How the points are coloured: directly from the instance, or by mapping
+// each point's `value` through the colormap. One bind group per series, so
+// changing the colormap or the limits is a uniform write.
+struct Params {
+    // t = value * pre * clim.x + clim.y
+    clim: vec2<f32>,
+    pre: f32,
+    cmap: u32,
+    mapped: u32,
+    _p0: u32,
+    _p1: u32,
+    _p2: u32,
+};
+
 @group(0) @binding(0) var<uniform> u: Uniforms;
+@group(1) @binding(0) var<uniform> p: Params;
+@group(1) @binding(1) var lut_tex: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) clip_position: vec4<f32>,
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
+    @location(2) @interpolate(flat) value: f32,
 };
 
 @vertex
@@ -22,6 +39,7 @@ fn vs_main(
     @location(0) center: vec2<f32>,
     @location(1) size: f32,
     @location(2) color: vec4<f32>,
+    @location(3) value: f32,
 ) -> VsOut {
     var corners = array<vec2<f32>, 4>(
         vec2<f32>(-1.0, -1.0),
@@ -40,6 +58,7 @@ fn vs_main(
     out.clip_position = vec4<f32>(position, 0.0, 1.0);
     out.uv = corner;
     out.color = color;
+    out.value = value;
     return out;
 }
 
@@ -52,5 +71,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if alpha <= 0.0 {
         discard;
     }
-    return vec4<f32>(in.color.rgb, in.color.a * alpha);
+    var color = in.color;
+    if p.mapped != 0u {
+        let t = clamp(in.value * p.pre * p.clim.x + p.clim.y, 0.0, 1.0);
+        color = textureLoad(lut_tex, vec2<u32>(u32(t * 255.0 + 0.5), p.cmap), 0);
+    }
+    return vec4<f32>(color.rgb, color.a * alpha);
 }

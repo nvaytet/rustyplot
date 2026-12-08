@@ -26,6 +26,7 @@ from ._data import (
     to_float32,
     format_size,
     to_heatmap_coords,
+    to_point_colors,
     to_image,
     to_size,
     to_sizes,
@@ -35,6 +36,35 @@ from ._data import (
 
 # Distinguishes "not passed" from an explicit `None` in `set()`.
 _UNSET = object()
+
+
+def point_colour_buffers(colors, values) -> dict:
+    """The one buffer a scatter carries for its colouring, so an unused kind
+    is not sent at all."""
+    if values is not None:
+        return {"values": values.tobytes()}
+    return {"color": colors.tobytes()}
+
+
+def scatter_mapping(props: dict, passed: dict, mapped: bool) -> dict:
+    """The validated `cmap`/`vmin`/`vmax` props of a scatter.
+
+    `passed` holds what the caller just supplied. Limits only mean something
+    for points coloured by value, so passing one with plain colours is an
+    error rather than being silently ignored; limits left over from an earlier
+    colour-by-value are dropped.
+    """
+    merged = {**props, **passed}
+    cmap = check_choice(merged["cmap"], COLORMAPS, "colormap")
+    vmin, vmax = check_clim(merged["vmin"], merged["vmax"])
+    if not mapped:
+        if passed.get("vmin") is not None or passed.get("vmax") is not None:
+            raise ValueError(
+                "`vmin` and `vmax` apply only when `color` is an array with one value per "
+                "point; with a plain colour there is nothing to map."
+            )
+        vmin = vmax = None
+    return {"cmap": cmap, "vmin": vmin, "vmax": vmax}
 
 
 class Artist:
@@ -146,10 +176,47 @@ class PointsArtist(Artist):
         return self
 
 
-class ScatterArtist(PointsArtist):
+class ColorMapped:
+    """`cmap`, `vmin` and `vmax` of an artist whose colours come from values.
+
+    Changing them is a cheap uniform write on the GPU; the values are only
+    re-uploaded when they change. A colorbar can follow any such artist.
+    """
+
+    def _props(self) -> dict:
+        return self._spec()["props"]
+
+    @property
+    def cmap(self) -> str:
+        return self._props()["cmap"]
+
+    @cmap.setter
+    def cmap(self, value: str) -> None:
+        self.set(cmap=value)
+
+    @property
+    def vmin(self) -> float | None:
+        """Lower colour limit, or `None` when it follows the data."""
+        return self._props()["vmin"]
+
+    @vmin.setter
+    def vmin(self, value) -> None:
+        self.set(vmin=value)
+
+    @property
+    def vmax(self) -> float | None:
+        """Upper colour limit, or `None` when it follows the data."""
+        return self._props()["vmax"]
+
+    @vmax.setter
+    def vmax(self, value) -> None:
+        self.set(vmax=value)
+
+
+class ScatterArtist(ColorMapped, PointsArtist):
     """One set of scatter points, returned by [`Axes.scatter`][rustyplot.Axes.scatter]."""
 
-    _STYLE_KEYS = ("size", "color")
+    _STYLE_KEYS = ("size", "color", "cmap", "vmin", "vmax")
 
     def __init__(self, figure, artist_id: int, size, color) -> None:
         super().__init__(figure, artist_id)
@@ -158,7 +225,7 @@ class ScatterArtist(PointsArtist):
         self._size_arg = size
         self._color_arg = color
 
-    def _write(self, xs: np.ndarray, ys: np.ndarray, size=None, color=None) -> None:
+    def _write(self, xs: np.ndarray, ys: np.ndarray, size=None, color=None, **mapping) -> None:
         new_size = self._size_arg if size is None else size
         new_color = self._color_arg if color is None else color
 
@@ -167,20 +234,23 @@ class ScatterArtist(PointsArtist):
         # Converted before anything is committed, so a rejected style leaves
         # the artist exactly as it was rather than poisoning later updates.
         sizes = self._broadcast(to_sizes, new_size, n, old_n, "size")
-        colors = self._broadcast(to_colors, new_color, n, old_n, "color")
+        colors, values = self._broadcast(to_point_colors, new_color, n, old_n, "color")
+        props = scatter_mapping(self._props(), mapping, values is not None)
 
         self._size_arg, self._color_arg = new_size, new_color
         self._figure._update_artist(
             self._id,
+            props=props,
+            drop_buffers=("color", "values"),
             buffers={
                 "x": xs.tobytes(),
                 "y": ys.tobytes(),
                 "size": sizes.tobytes(),
-                "color": colors.tobytes(),
+                **point_colour_buffers(colors, values),
             },
         )
 
-    def _broadcast(self, convert, value, n: int, old_n: int, name: str) -> np.ndarray:
+    def _broadcast(self, convert, value, n: int, old_n: int, name: str):
         """Re-derive a per-point `size`/`color` array for `n` points.
 
         A scalar re-broadcasts silently, which is what makes changing the
@@ -217,8 +287,12 @@ class ScatterArtist(PointsArtist):
 
     @property
     def color(self) -> np.ndarray:
-        """Per-point RGBA, as a read-only `(n, 4)` float32 array."""
-        return from_bytes(self._spec()["buffers"]["color"]).reshape(-1, 4)
+        """Per-point RGBA as a read-only `(n, 4)` float32 array, or, when the
+        points are coloured by value, the `(n,)` values."""
+        buffers = self._spec()["buffers"]
+        if "values" in buffers:
+            return from_bytes(buffers["values"])
+        return from_bytes(buffers["color"]).reshape(-1, 4)
 
     @color.setter
     def color(self, value) -> None:
@@ -232,15 +306,9 @@ class LineArtist(PointsArtist):
         self._figure._update_artist(self._id, buffers={"x": xs.tobytes(), "y": ys.tobytes()})
 
 
-class ScalarFieldArtist(Artist):
-    """Shared `z` and colour mapping of the grid artists (image and heatmap).
-
-    Changing `cmap`, `vmin` or `vmax` is a cheap uniform write on the GPU; the
-    values are only re-uploaded when `z` changes.
-    """
-
-    def _props(self) -> dict:
-        return self._spec()["props"]
+class ScalarFieldArtist(ColorMapped, Artist):
+    """Shared `z` of the grid artists (image and heatmap); colour mapping
+    comes from [`ColorMapped`][rustyplot._artist.ColorMapped]."""
 
     @property
     def z(self) -> np.ndarray:
@@ -251,32 +319,6 @@ class ScalarFieldArtist(Artist):
     @z.setter
     def z(self, value) -> None:
         self.set(z=value)
-
-    @property
-    def cmap(self) -> str:
-        return self._props()["cmap"]
-
-    @cmap.setter
-    def cmap(self, value: str) -> None:
-        self.set(cmap=value)
-
-    @property
-    def vmin(self) -> float | None:
-        """Lower colour limit, or `None` when it follows the data."""
-        return self._props()["vmin"]
-
-    @vmin.setter
-    def vmin(self, value) -> None:
-        self.set(vmin=value)
-
-    @property
-    def vmax(self) -> float | None:
-        """Upper colour limit, or `None` when it follows the data."""
-        return self._props()["vmax"]
-
-    @vmax.setter
-    def vmax(self, value) -> None:
-        self.set(vmax=value)
 
     def set(self, **kwargs):
         raise NotImplementedError

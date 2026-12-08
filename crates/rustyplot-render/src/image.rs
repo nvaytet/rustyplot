@@ -139,26 +139,33 @@ pub(crate) fn gradient_values() -> Vec<f32> {
 
 impl ImageParams {
     fn new(img: &Grid) -> Self {
-        let (lo, hi) = img.clim;
-        // t = v * scale + bias, computed in f64 so a range wider than f32 can
-        // hold still normalises instead of overflowing in the shader.
-        let span = hi as f64 - lo as f64;
-        // For a huge span the reciprocal is subnormal, which GPUs flush to
-        // zero; pre-scaling the value by a power of two keeps it normal.
-        let pre = if span > 1e30 { 2f64.powi(-64) } else { 1.0 };
-        let scale = 1.0 / (span * pre);
+        let (clim, pre) = clim_transform(img.clim);
         Self {
             extent: img.extent,
-            clim: [scale as f32, (-(lo as f64) * pre * scale) as f32],
+            clim,
             size: [img.nx as u32, img.ny as u32],
             cmap: img.cmap,
             flip_x: img.flip.0 as u32,
             flip_y: img.flip.1 as u32,
             mode: img.coords.mode(),
-            pre: pre as f32,
+            pre,
             _pad: [0; 3],
         }
     }
+}
+
+/// `([scale, bias], pre)` such that `t = v * pre * scale + bias` maps `clim`
+/// onto `0..1`.
+pub(crate) fn clim_transform(clim: (f32, f32)) -> ([f32; 2], f32) {
+    let (lo, hi) = clim;
+    // Computed in f64 so a range wider than f32 can hold still normalises
+    // instead of overflowing in the shader.
+    let span = hi as f64 - lo as f64;
+    // For a huge span the reciprocal is subnormal, which GPUs flush to
+    // zero; pre-scaling the value by a power of two keeps it normal.
+    let pre = if span > 1e30 { 2f64.powi(-64) } else { 1.0 };
+    let scale = 1.0 / (span * pre);
+    ([scale as f32, (-(lo as f64) * pre * scale) as f32], pre as f32)
 }
 
 /// One image's resources. The texture is reused across updates of the same
@@ -198,6 +205,11 @@ pub(crate) struct ImagePipeline {
 }
 
 impl ImagePipeline {
+    /// The colormap table, shared with the scatter pipeline.
+    pub(crate) fn lut_view(&self) -> &wgpu::TextureView {
+        &self.lut
+    }
+
     pub(crate) fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,

@@ -155,7 +155,13 @@ class Figure(anywidget.AnyWidget):
                 return spec
         raise ValueError("this artist has been removed from its figure.")
 
-    def _update_artist(self, artist_id: int, props: dict | None = None, buffers: dict | None = None) -> None:
+    def _update_artist(
+        self,
+        artist_id: int,
+        props: dict | None = None,
+        buffers: dict | None = None,
+        drop_buffers: tuple[str, ...] = (),
+    ) -> None:
         """Change an existing artist in place; never reframes the view.
 
         Updating is the animation path -- a slider driving a redraw -- where
@@ -167,7 +173,10 @@ class Figure(anywidget.AnyWidget):
             **old,
             "rev": self._new_rev(),
             "props": {**old["props"], **(props or {})},
-            "buffers": {**old["buffers"], **(buffers or {})},
+            "buffers": {
+                **{k: v for k, v in old["buffers"].items() if k not in drop_buffers},
+                **(buffers or {}),
+            },
         }
         self._artists = [spec if s["id"] == artist_id else s for s in self._artists]
 

@@ -284,6 +284,37 @@ def to_colors(color, n: int) -> np.ndarray:
     )
 
 
+def to_point_colors(color, n: int) -> tuple[np.ndarray | None, np.ndarray | None]:
+    """Split a scatter `color` into `(rgba, None)` or `(None, values)`.
+
+    Which is meant is decided by the container, never by `n`, so the answer
+    does not change with the number of points:
+
+    - a 1-D numpy array is one scalar per point, to be mapped through a
+      colormap, and must have length `n`;
+    - a tuple or list of 3 or 4 numbers is a single RGB(A) colour;
+    - a longer flat list is per-point values, as an array would be;
+    - everything else (a string, an `(n, 3|4)` array) is a colour.
+    """
+    values = False
+    if color is not None and not isinstance(color, str):
+        array = _as_array(color, "color")
+        numeric = array.ndim == 1 and array.dtype.kind in "fiub"
+        if isinstance(color, (tuple, list)):
+            values = numeric and array.size not in (3, 4)
+        else:
+            values = numeric
+    if not values:
+        return to_colors(color, n), None
+    data = to_float32(color, "color")
+    if data.size != n:
+        raise ValueError(
+            f"`color` has {data.size} elements but `x` has {n}. Pass one value per point "
+            "to colour by value, or a tuple such as (1, 0, 0) for a single colour."
+        )
+    return None, data
+
+
 COLORBAR_SIDES = ("right", "left", "top", "bottom")
 
 

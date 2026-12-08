@@ -8,7 +8,7 @@ mod image;
 mod text;
 
 use bytemuck::{Pod, Zeroable};
-use rustyplot_core::{Artist, ArtistId, Axes2d, Backend, LineStyle, Rect, Scene, ScatterSeries, View2d, Viewport};
+use rustyplot_core::{ArtistId, Axes2d, Backend, LineStyle, Rect, Scene, ScatterSeries, View2d, Viewport};
 use wgpu::util::DeviceExt;
 
 use chrome::ChromeInstance;
@@ -81,6 +81,26 @@ struct PointInstance {
     center: [f32; 2],
     size: f32,
     color: [f32; 4],
+    /// The scalar of a colormapped point; unused (zero) otherwise.
+    value: f32,
+}
+
+/// How a run of scatter instances is coloured; see `scatter.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct ScatterParams {
+    clim: [f32; 2],
+    pre: f32,
+    cmap: u32,
+    mapped: u32,
+    _pad: [u32; 3],
+}
+
+/// A contiguous run of an axes' scatter instances drawn with one colouring.
+/// `None` is the shared plain (per-instance colour) group.
+struct ScatterDraw {
+    range: std::ops::Range<u32>,
+    params: Option<wgpu::BindGroup>,
 }
 
 #[repr(C)]
@@ -125,6 +145,7 @@ struct AxesGpu {
     /// at the same length every frame -- where reallocating a GPU buffer
     /// per update would dominate the cost of the update itself.
     instance_capacity: usize,
+    scatter_draws: Vec<ScatterDraw>,
     /// Line-segment instances. Uses the same uniform buffer/bind group as
     /// scatter above -- `Uniforms` (scale/offset/viewport) is identical for
     /// both pipelines, so no separate per-axes GPU resource is needed for it.
@@ -173,6 +194,7 @@ impl AxesGpu {
             instance_buffer: None,
             instance_count: 0,
             instance_capacity: 0,
+            scatter_draws: Vec::new(),
             line_instance_buffer: None,
             line_instance_count: 0,
             line_instance_capacity: 0,
@@ -230,6 +252,9 @@ pub struct Renderer {
 
     scatter_pipeline: wgpu::RenderPipeline,
     scatter_bind_group_layout: wgpu::BindGroupLayout,
+    scatter_params_layout: wgpu::BindGroupLayout,
+    /// Colouring for runs that carry their own per-instance colour.
+    plain_scatter_group: wgpu::BindGroup,
     axes_gpu: Vec<AxesGpu>,
 
     line_pipeline: wgpu::RenderPipeline,
@@ -268,6 +293,27 @@ pub fn create_instance(backends: wgpu::Backends) -> wgpu::Instance {
         memory_budget_thresholds: Default::default(),
         backend_options: Default::default(),
         display: None,
+    })
+}
+
+fn scatter_params_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    lut: &wgpu::TextureView,
+    params: ScatterParams,
+) -> wgpu::BindGroup {
+    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("scatter params"),
+        contents: bytemuck::bytes_of(&params),
+        usage: wgpu::BufferUsages::UNIFORM,
+    });
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("scatter params bind group"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(lut) },
+        ],
     })
 }
 
@@ -346,12 +392,18 @@ impl Renderer {
         };
         surface.configure(&device, &config);
 
-        let (scatter_pipeline, scatter_bind_group_layout) =
+        let (scatter_pipeline, scatter_bind_group_layout, scatter_params_layout) =
             Self::create_scatter_pipeline(&device, format);
         // Lines share the scatter pipeline's uniform bind group layout: both
         // read the same `Uniforms` (scale/offset/viewport) shape.
         let line_pipeline = Self::create_line_pipeline(&device, format, &scatter_bind_group_layout);
         let image = ImagePipeline::new(&device, &queue, format, &scatter_bind_group_layout);
+        let plain_scatter_group = scatter_params_group(
+            &device,
+            &scatter_params_layout,
+            image.lut_view(),
+            ScatterParams { clim: [0.0; 2], pre: 1.0, cmap: 0, mapped: 0, _pad: [0; 3] },
+        );
         let (chrome_pipeline, chrome_bind_group_layout) =
             Self::create_chrome_pipeline(&device, format);
 
@@ -390,6 +442,8 @@ impl Renderer {
             config,
             scatter_pipeline,
             scatter_bind_group_layout,
+            scatter_params_layout,
+            plain_scatter_group,
             axes_gpu: Vec::new(),
             line_pipeline,
             image,
@@ -411,17 +465,42 @@ impl Renderer {
     fn create_scatter_pipeline(
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
-    ) -> (wgpu::RenderPipeline, wgpu::BindGroupLayout) {
+    ) -> (wgpu::RenderPipeline, wgpu::BindGroupLayout, wgpu::BindGroupLayout) {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("scatter shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("scatter.wgsl").into()),
         });
 
         let bind_group_layout = uniform_bind_group_layout(device, "scatter uniform layout");
+        let params_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("scatter params layout"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
+        });
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("scatter pipeline layout"),
-            bind_group_layouts: &[Some(&bind_group_layout)],
+            bind_group_layouts: &[Some(&bind_group_layout), Some(&params_layout)],
             immediate_size: 0,
         });
 
@@ -439,6 +518,7 @@ impl Renderer {
                         0 => Float32x2,
                         1 => Float32,
                         2 => Float32x4,
+                        3 => Float32,
                     ],
                 })],
             },
@@ -462,7 +542,7 @@ impl Renderer {
             cache: None,
         });
 
-        (pipeline, bind_group_layout)
+        (pipeline, bind_group_layout, params_layout)
     }
 
     /// Reuses `uniform_bind_group_layout` (and, at draw time, the same
@@ -698,15 +778,56 @@ impl Renderer {
 
             let total: usize = axes.scatters().map(ScatterSeries::len).sum();
             let mut instances: Vec<PointInstance> = Vec::with_capacity(total);
-            for s in axes.scatters() {
-                for i in 0..s.len() {
-                    instances.push(PointInstance {
-                        center: [s.x[i], s.y[i]],
-                        size: s.size[i],
-                        color: s.color[i],
-                    });
+            let mut draws: Vec<ScatterDraw> = Vec::new();
+            // Extend the last run when both are plain; colormapped series
+            // each get a run, and a bind group, of their own.
+            let run = |draws: &mut Vec<ScatterDraw>, range: std::ops::Range<u32>, params: Option<wgpu::BindGroup>| {
+                match draws.last_mut() {
+                    Some(last) if params.is_none() && last.params.is_none() && last.range.end == range.start => {
+                        last.range.end = range.end;
+                    }
+                    _ if range.is_empty() => {}
+                    _ => draws.push(ScatterDraw { range, params }),
                 }
+            };
+            for s in axes.scatters() {
+                let start = instances.len() as u32;
+                match &s.values {
+                    Some(values) => {
+                        for i in 0..s.len() {
+                            // A point without a value is skipped by giving it no area.
+                            let size = if values[i].is_finite() { s.size[i] } else { 0.0 };
+                            instances.push(PointInstance {
+                                center: [s.x[i], s.y[i]],
+                                size,
+                                color: [0.0; 4],
+                                value: values[i],
+                            });
+                        }
+                    }
+                    None => {
+                        for i in 0..s.len() {
+                            instances.push(PointInstance {
+                                center: [s.x[i], s.y[i]],
+                                size: s.size[i],
+                                color: s.color[i],
+                                value: 0.0,
+                            });
+                        }
+                    }
+                }
+                let params = s.clim().map(|clim| {
+                    let (clim, pre) = image::clim_transform(clim);
+                    scatter_params_group(
+                        &self.device,
+                        &self.scatter_params_layout,
+                        self.image.lut_view(),
+                        ScatterParams { clim, pre, cmap: s.cmap.index(), mapped: 1, _pad: [0; 3] },
+                    )
+                });
+                run(&mut draws, start..instances.len() as u32, params);
             }
+            let tail_start = instances.len() as u32;
             // Markers reuse the scatter pipeline entirely: append them to
             // the same per-axes instance buffer, so they get circular-disc
             // rendering for free instead of needing a pipeline of their own.
@@ -719,6 +840,7 @@ impl Renderer {
                         center: [l.x[i], l.y[i]],
                         size: marker.size,
                         color: l.color,
+                        value: 0.0,
                     });
                 }
             }
@@ -743,9 +865,12 @@ impl Renderer {
                         center: [l.x[i], l.y[i]],
                         size: line.width,
                         color: l.color,
+                        value: 0.0,
                     });
                 }
             }
+            run(&mut draws, tail_start..instances.len() as u32, None);
+            gpu.scatter_draws = draws;
             gpu.instance_count = instances.len() as u32;
             write_instances(
                 &self.device,
@@ -784,7 +909,7 @@ impl Renderer {
     ) {
         let mut old = std::mem::take(&mut gpu.bars);
         for (id, bar) in &axes.colorbars {
-            if !matches!(axes.artist(bar.source), Some(Artist::Image(_) | Artist::Heatmap(_))) {
+            if !axes.has_colour_scale(bar.source) {
                 continue;
             }
             let mut slot = match old.iter().position(|b| b.id == *id) {
@@ -1180,7 +1305,10 @@ impl Renderer {
                 {
                     pass.set_pipeline(&self.scatter_pipeline);
                     pass.set_vertex_buffer(0, buffer.slice(..));
-                    pass.draw(0..4, 0..gpu.instance_count);
+                    for d in &gpu.scatter_draws {
+                        pass.set_bind_group(1, d.params.as_ref().unwrap_or(&self.plain_scatter_group), &[]);
+                        pass.draw(0..4, d.range.clone());
+                    }
                 }
             }
 

@@ -729,9 +729,9 @@ def test_colorbar_rejects_bad_placement_with_advice():
 
 def test_colorbar_needs_a_grid_artist_on_this_axes():
     fig, ax = rp.subplots(1, 2)
-    pts = ax[0].scatter([0, 1], [0, 1])
+    line = ax[0].plot([0, 1], [0, 1], line={"style": "solid"})
     with pytest.raises(TypeError, match="ax.image"):
-        ax[0].colorbar(pts)
+        ax[0].colorbar(line)
     img = ax[1].image(np.zeros((2, 2)))
     with pytest.raises(ValueError, match="different axes"):
         ax[0].colorbar(img)
@@ -751,3 +751,59 @@ def test_colorbar_rejects_an_artist_from_another_figure():
     _, ax2, _ = _hm_axes()
     with pytest.raises(ValueError, match="different figure"):
         ax2.colorbar(img1)
+
+
+def test_scatter_colour_by_value_sends_values_not_colours():
+    fig, ax = rp.subplots()
+    v = np.array([1.0, 5.0, 3.0, 9.0], dtype=np.float32)
+    pts = ax.scatter([0, 1, 2, 3], [0, 1, 2, 3], color=v, cmap="magma", vmin=0)
+    (spec,) = artists(fig, "scatter")
+    assert set(spec["buffers"]) == {"x", "y", "size", "values"}
+    assert spec["props"] == {"cmap": "magma", "vmin": 0.0, "vmax": None}
+    assert np.array_equal(pts.color, v) and (pts.cmap, pts.vmin) == ("magma", 0.0)
+    # Changing the mapping alone does not touch the data.
+    pts.vmax = 7
+    assert artists(fig, "scatter")[0]["props"]["vmax"] == 7.0
+    # Back to a plain colour: values are dropped, and so are the limits.
+    pts.color = "#ff0000"
+    spec = artists(fig, "scatter")[0]
+    assert "values" not in spec["buffers"] and spec["props"]["vmin"] is None
+    assert pts.color.shape == (4, 4)
+
+
+@pytest.mark.parametrize(
+    "color, n, mapped",
+    [
+        ((1, 0, 0), 3, False),
+        ([1, 0, 0, 1], 4, False),
+        (np.arange(3.0), 3, True),
+        (np.arange(4.0), 4, True),
+        (list(range(5)), 5, True),
+        ("#ff0000", 5, False),
+    ],
+)
+def test_scatter_color_container_decides_between_colour_and_values(color, n, mapped):
+    _, ax = rp.subplots()
+    pts = ax.scatter(np.arange(n), np.arange(n), color=color)
+    assert (pts.color.ndim == 1) == mapped
+
+
+def test_scatter_value_errors_say_what_to_do():
+    _, ax = rp.subplots()
+    with pytest.raises(ValueError, match="one value per point"):
+        ax.scatter([0, 1, 2, 3, 4], [0, 1, 2, 3, 4], color=np.arange(3.0))
+    with pytest.raises(ValueError, match="plain colour"):
+        ax.scatter([0, 1], [0, 1], color="#ff0000", vmin=0)
+    with pytest.raises(ValueError, match="unknown colormap"):
+        ax.scatter([0, 1], [0, 1], color=np.arange(2.0), cmap="nope")
+
+
+def test_colorbar_follows_a_scatter_coloured_by_value_only():
+    fig, ax = rp.subplots()
+    plain = ax.scatter([0, 1], [0, 1])
+    with pytest.raises(ValueError, match="coloured directly"):
+        ax.colorbar(plain)
+    pts = ax.scatter([0, 1], [0, 1], color=np.arange(2.0))
+    cb = ax.colorbar(pts)
+    assert artists(fig, "colorbar")[0]["props"]["source"] == artists(fig, "scatter")[1]["id"]
+    assert cb.orientation == "vertical"

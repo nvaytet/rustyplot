@@ -1,6 +1,7 @@
 //! Scene description: what to draw, independent of how it is drawn.
 
 use crate::axes::Axes2d;
+use crate::image::{Colormap, resolve_clim};
 use crate::view::{Rect, View2d, Viewport};
 
 /// A set of points with per-point size (in pixels) and RGBA colour.
@@ -10,6 +11,14 @@ pub struct ScatterSeries {
     pub y: Vec<f32>,
     pub size: Vec<f32>,
     pub color: Vec<[f32; 4]>,
+    /// One scalar per point. When present the points are coloured by mapping
+    /// these through `cmap`, and `color` is ignored and may be empty; a point whose value is not
+    /// finite is not drawn.
+    pub values: Option<Vec<f32>>,
+    pub cmap: Colormap,
+    /// Colour limits; `None` takes the finite min or max of `values`.
+    pub vmin: Option<f32>,
+    pub vmax: Option<f32>,
 }
 
 /// Reasons a series cannot be drawn.
@@ -52,7 +61,14 @@ impl ScatterSeries {
             y,
             size: vec![size; n],
             color: vec![color; n],
+            ..Self::default()
         }
+    }
+
+    /// The `(vmin, vmax)` mapped onto the colormap, or `None` for a series
+    /// coloured directly. See [`resolve_clim`].
+    pub fn clim(&self) -> Option<(f32, f32)> {
+        self.values.as_ref().map(|v| resolve_clim(v, self.vmin, self.vmax))
     }
 
     pub fn len(&self) -> usize {
@@ -65,11 +81,9 @@ impl ScatterSeries {
 
     pub fn validate(&self) -> Result<(), SeriesError> {
         let n = self.x.len();
-        for (field, found) in [
-            ("y", self.y.len()),
-            ("size", self.size.len()),
-            ("color", self.color.len()),
-        ] {
+        // A colormapped series carries `values` instead of per-point colours.
+        let colors = if self.values.is_some() { n } else { self.color.len() };
+        for (field, found) in [("y", self.y.len()), ("size", self.size.len()), ("color", colors)] {
             if found != n {
                 return Err(SeriesError::LengthMismatch {
                     field,
@@ -77,6 +91,15 @@ impl ScatterSeries {
                     found,
                 });
             }
+        }
+        if let Some(values) = &self.values
+            && values.len() != n
+        {
+            return Err(SeriesError::LengthMismatch {
+                field: "values",
+                expected: n,
+                found: values.len(),
+            });
         }
         Ok(())
     }

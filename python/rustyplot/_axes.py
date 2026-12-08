@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from ._artist import (
     ColorbarArtist,
+    ColorMapped,
     HeatmapArtist,
     ImageArtist,
     LineArtist,
-    ScalarFieldArtist,
     ScatterArtist,
+    point_colour_buffers,
+    scatter_mapping,
 )
 from ._data import (
     COLORMAPS,
@@ -21,6 +23,7 @@ from ._data import (
     to_float32,
     to_heatmap_coords,
     to_image,
+    to_point_colors,
     to_size,
     to_sizes,
 )
@@ -75,8 +78,24 @@ class Axes:
         self._figure = figure
         self._index = index
 
-    def scatter(self, x, y, size: float = 6.0, color=None) -> ScatterArtist:
-        """Draw points at `x`, `y` with the given pixel `size` and RGBA `color`.
+    def scatter(
+        self,
+        x,
+        y,
+        size: float = 6.0,
+        color=None,
+        cmap: str = "viridis",
+        vmin: float | None = None,
+        vmax: float | None = None,
+    ) -> ScatterArtist:
+        """Draw points at `x`, `y` with the given pixel `size` and `color`.
+
+        `color` is a single colour (`"#ff0000"`, an RGB(A) tuple), an
+        `(n, 3|4)` array of colours, or a 1-D array of `n` numbers. Numbers
+        are mapped through `cmap` between `vmin` and `vmax` (default: the
+        range of the values), and an `ax.colorbar` can show the scale. To
+        colour just 3 or 4 points by value, pass a numpy array: a tuple of
+        3 or 4 numbers is read as one RGB(A) colour.
 
         Each call *adds* a new scatter artist to this axes, as in matplotlib.
 
@@ -84,22 +103,25 @@ class Axes:
 
         >>> pts = ax.scatter(x, y)
         >>> pts.y = new_y
+        >>> hot = ax.scatter(x, y, color=temperature, cmap="magma")
+        >>> cb = ax.colorbar(hot, label="T [K]")
         """
         xs = to_float32(x, "x")
         ys = to_float32(y, "y")
         if xs.size != ys.size:
             raise ValueError(f"`x` has {xs.size} elements but `y` has {ys.size}.")
         sizes = to_sizes(size, xs.size)
-        colors = to_colors(color, xs.size)
+        colors, values = to_point_colors(color, xs.size)
+        props = scatter_mapping({}, {"cmap": cmap, "vmin": vmin, "vmax": vmax}, values is not None)
         artist_id = self._figure._add_artist(
             self._index,
             "scatter",
-            {},
+            props,
             {
                 "x": xs.tobytes(),
                 "y": ys.tobytes(),
                 "size": sizes.tobytes(),
-                "color": colors.tobytes(),
+                **point_colour_buffers(colors, values),
             },
         )
         return ScatterArtist(self._figure, artist_id, size, color)
@@ -179,9 +201,10 @@ class Axes:
         >>> cb = ax.colorbar(img, label="temperature [K]")
         >>> cb = ax.colorbar(img, loc="bottom", width="4%", length="60%")
         """
-        if not isinstance(artist, ScalarFieldArtist):
+        if not isinstance(artist, ColorMapped):
             raise TypeError(
-                "`colorbar` needs the artist returned by `ax.image` or `ax.heatmap`, "
+                "`colorbar` needs an artist coloured through a colormap: the result of "
+                "`ax.image`, `ax.heatmap`, or `ax.scatter` with a numeric `color`; "
                 f"got {type(artist).__name__}."
             )
         if artist._figure is not self._figure:
@@ -190,6 +213,11 @@ class Axes:
         if spec["axes"] != self._index:
             raise ValueError(
                 "that artist belongs to a different axes; call `colorbar` on the axes it is drawn in."
+            )
+        if spec["kind"] == "scatter" and "values" not in spec["buffers"]:
+            raise ValueError(
+                "this scatter is coloured directly, so there is no scale to show; "
+                "pass one number per point as `color=` to colour by value."
             )
         side = to_colorbar_side(loc, orientation)
         width_px, width_fraction = to_size(width, "width")

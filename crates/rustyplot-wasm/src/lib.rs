@@ -99,8 +99,12 @@ impl Plot {
     }
 
     /// Insert or replace the scatter artist `id` in one axes. `color` is a
-    /// flat RGBA array of length `4 * n`. Replacing keeps the artist's draw
-    /// order; the view is never touched (call `autoscale` for that).
+    /// flat RGBA array of length `4 * n`. If `values` is non-empty (length
+    /// `n`) the points are coloured by mapping it through `cmap` between
+    /// `vmin` and `vmax` (`None` follows the data) and `color` is ignored.
+    /// Replacing keeps the artist's draw order; the view is never touched
+    /// (call `autoscale` for that).
+    #[allow(clippy::too_many_arguments)]
     pub fn set_scatter(
         &mut self,
         axes: usize,
@@ -109,17 +113,27 @@ impl Plot {
         y: &[f32],
         size: &[f32],
         color: &[f32],
+        values: &[f32],
+        cmap: &str,
+        vmin: Option<f32>,
+        vmax: Option<f32>,
     ) -> Result<(), JsError> {
         let n = x.len();
-        if y.len() != n || size.len() != n || color.len() != 4 * n {
+        let mapped = !values.is_empty();
+        let colors_ok = if mapped { values.len() == n } else { color.len() == 4 * n };
+        if y.len() != n || size.len() != n || !colors_ok {
             return Err(JsError::new(&format!(
-                "inconsistent array lengths: x={n}, y={}, size={}, color={} (expected {})",
+                "inconsistent array lengths: x={n}, y={}, size={}, color={} (expected {}), values={}",
                 y.len(),
                 size.len(),
                 color.len(),
-                4 * n
+                4 * n,
+                values.len()
             )));
         }
+        let cmap = Colormap::from_name(cmap).ok_or_else(|| {
+            JsError::new(&format!("unknown colormap {cmap:?}; available: {}", Colormap::names()))
+        })?;
         self.set_artist(
             axes,
             id,
@@ -127,7 +141,15 @@ impl Plot {
                 x: x.to_vec(),
                 y: y.to_vec(),
                 size: size.to_vec(),
-                color: color.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect(),
+                color: if mapped {
+                    Vec::new()
+                } else {
+                    color.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect()
+                },
+                values: mapped.then(|| values.to_vec()),
+                cmap,
+                vmin,
+                vmax,
             }),
         )
     }

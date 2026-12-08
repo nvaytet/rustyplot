@@ -30,6 +30,7 @@ fn demo_series(n: usize) -> ScatterSeries {
         y: Vec::with_capacity(n),
         size: Vec::with_capacity(n),
         color: Vec::with_capacity(n),
+        ..ScatterSeries::default()
     };
     for _ in 0..n {
         // Two correlated gaussian-ish blobs, via sums of uniforms.
