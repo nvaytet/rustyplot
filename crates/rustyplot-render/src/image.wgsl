@@ -57,10 +57,12 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VsOut {
     return out;
 }
 
-// Index of the cell holding `x`: the last edge <= x, clamped to a valid cell.
-// 16 steps cover any texture up to 65536 texels, and a fixed count keeps the
-// whole warp in step. Equal neighbouring edges resolve to the later cell,
-// so a zero-width cell is never picked for a pixel inside the grid.
+// Index of the cell holding `x`: the last edge <= x. 16 steps cover any
+// texture up to 65536 texels, and a fixed count keeps the whole warp in
+// step. Equal neighbouring edges resolve to the later cell, so a zero-width
+// cell is never picked for a pixel inside the grid. A pixel exactly on the
+// last edge belongs to the last cell with width, which needs a second search
+// when trailing edges are duplicated.
 fn search(tex: texture_2d<f32>, n: u32, x: f32) -> u32 {
     var lo = 0u;
     var hi = n;
@@ -74,6 +76,25 @@ fn search(tex: texture_2d<f32>, n: u32, x: f32) -> u32 {
         } else {
             hi = mid;
         }
+    }
+    let top = textureLoad(tex, vec2<u32>(n, 0u), 0).r;
+    if x >= top {
+        // First edge equal to the last one; the cell before it has width,
+        // since the grid's total extent is nonzero.
+        var a = 0u;
+        var b = n;
+        for (var step = 0u; step < 17u; step++) {
+            if a >= b {
+                break;
+            }
+            let mid = (a + b) / 2u;
+            if textureLoad(tex, vec2<u32>(mid, 0u), 0).r < top {
+                a = mid + 1u;
+            } else {
+                b = mid;
+            }
+        }
+        return a - 1u;
     }
     return lo;
 }

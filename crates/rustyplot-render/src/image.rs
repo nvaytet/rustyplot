@@ -66,8 +66,8 @@ impl<'a> Grid<'a> {
             extent: [x0, x1, y0, y1],
             clim: h.clim(),
             cmap: h.cmap.index(),
-            flip: (h.x.flip, h.y.flip),
-            edges: Some((&h.x.edges, &h.y.edges)),
+            flip: (h.x.flip(), h.y.flip()),
+            edges: Some((h.x.edges(), h.y.edges())),
         }
     }
 
@@ -660,5 +660,28 @@ mod tests {
         d.vmin = Some(0.0);
         d.vmax = Some(9.0);
         assert_eq!(heatmap_row(&d).unwrap(), row);
+    }
+
+    #[test]
+    fn a_pixel_on_the_last_edge_takes_the_last_cell_with_width() {
+        // Edges 0, 33/32 .. exactly representable; with y in 0..2 over 64 rows,
+        // pixel row 47 has its centre exactly on the top edge, which the
+        // rasteriser's top-left rule covers.
+        let mut h = HeatmapSeries::new(
+            vec![0.0, 9.0],
+            1,
+            2,
+            &[0.0, 2.0],
+            &[0.0, 0.515625, 0.515625],
+        )
+        .unwrap();
+        h.vmin = Some(0.0);
+        h.vmax = Some(9.0);
+        let Some(px) = render(Grid::heatmap(&h), View2d::new(0.0, 2.0, 0.0, 2.0), 64, 64, wgpu::TextureFormat::Rgba8Unorm)
+        else {
+            return;
+        };
+        let p = px[47 * 64 + 10];
+        assert!(close(p, lut(Colormap::Viridis, 0)), "{p:?}");
     }
 }

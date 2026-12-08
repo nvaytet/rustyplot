@@ -112,6 +112,18 @@ def to_grid_coords(values, n: int, name: str) -> np.ndarray:
         )
     if coords[0] == coords[-1]:
         raise ValueError(f"`{name}` has no extent: every value is {coords[0]}.")
+    if coords.size == n:
+        # Centres: the outer edges are extrapolated half a spacing, which can
+        # leave the float32 range even though every centre is inside it.
+        c = coords.astype(np.float64)
+        outer = (c[0] - (c[1] - c[0]) / 2, c[-1] + (c[-1] - c[-2]) / 2)
+        with np.errstate(over="ignore"):
+            outer32 = np.asarray(outer, dtype=np.float32)
+        if not np.all(np.isfinite(outer32)):
+            raise ValueError(
+                f"`{name}` is too large: the cell edges inferred from these centres "
+                "overflow float32. Pass cell edges instead, or smaller values."
+            )
     return coords
 
 

@@ -597,3 +597,15 @@ def test_heatmap_update_checks_coordinates_against_the_new_shape():
     hm.cmap = "magma"
     assert hm.cmap == "magma"
     assert hm.z.shape == (3, 2)
+
+
+def test_heatmap_rejects_centres_whose_inferred_edges_overflow_float32():
+    fig, ax = rp.subplots()
+    with pytest.raises(ValueError, match="overflow"):
+        ax.heatmap([2e38, 3e38], [0, 1], np.zeros((1, 2)))
+    hm = ax.heatmap([0, 1], [0, 1], np.zeros((1, 2)))
+    before = artists(fig)[0]
+    with pytest.raises(ValueError, match="overflow"):
+        hm.set(x=[2e38, 3e38], cmap="magma")
+    assert artists(fig)[0] is before
+    assert hm.cmap == "viridis"

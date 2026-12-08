@@ -10,13 +10,15 @@ use crate::scene::SeriesError;
 /// One axis of a grid in canonical form.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AxisEdges {
-    /// `n + 1` ascending, finite edges. Equal neighbours are allowed and give
-    /// a zero-width cell that never covers a pixel.
-    pub edges: Vec<f32>,
+    /// `n + 1` ascending, finite edges with a nonzero total extent. Equal
+    /// neighbours are allowed and give a zero-width cell that never covers a
+    /// pixel. Private so the only way to build one is `from_coords`, which
+    /// establishes this: the renderer binary-searches it unchecked.
+    edges: Vec<f32>,
     /// The caller's coordinates descended, so cell `i` of the ascending edges
     /// holds index `n - 1 - i` of `z` along this axis. Reversing the edges is
     /// a few kB; reversing `z` would copy the whole array.
-    pub flip: bool,
+    flip: bool,
 }
 
 impl AxisEdges {
@@ -82,6 +84,14 @@ impl AxisEdges {
             return bad(format!("`{name}` has no extent: every cell edge is {}", edges[0]));
         }
         Ok(Self { edges, flip })
+    }
+
+    pub fn edges(&self) -> &[f32] {
+        &self.edges
+    }
+
+    pub fn flip(&self) -> bool {
+        self.flip
     }
 
     pub fn range(&self) -> (f32, f32) {
@@ -169,17 +179,17 @@ mod tests {
     #[test]
     fn edges_pass_through_and_descending_ones_are_reversed() {
         let a = axis(&[0.0, 1.0, 4.0], 2).unwrap();
-        assert_eq!((a.edges.as_slice(), a.flip), (&[0.0, 1.0, 4.0][..], false));
+        assert_eq!((a.edges(), a.flip()), (&[0.0, 1.0, 4.0][..], false));
         let d = axis(&[4.0, 1.0, 0.0], 2).unwrap();
-        assert_eq!((d.edges.as_slice(), d.flip), (&[0.0, 1.0, 4.0][..], true));
+        assert_eq!((d.edges(), d.flip()), (&[0.0, 1.0, 4.0][..], true));
     }
 
     #[test]
     fn centres_become_midpoints_with_extrapolated_ends() {
         let a = axis(&[0.0, 1.0, 3.0], 3).unwrap();
-        assert_eq!(a.edges, vec![-0.5, 0.5, 2.0, 4.0]);
+        assert_eq!(a.edges(), [-0.5, 0.5, 2.0, 4.0]);
         let d = axis(&[3.0, 1.0, 0.0], 3).unwrap();
-        assert_eq!((d.edges, d.flip), (vec![-0.5, 0.5, 2.0, 4.0], true));
+        assert_eq!((d.edges(), d.flip()), (&[-0.5, 0.5, 2.0, 4.0][..], true));
     }
 
     #[test]
@@ -201,7 +211,7 @@ mod tests {
     #[test]
     fn duplicate_coordinates_are_zero_width_cells() {
         let a = axis(&[0.0, 1.0, 1.0, 2.0], 3).unwrap();
-        assert_eq!(a.edges, vec![0.0, 1.0, 1.0, 2.0]);
+        assert_eq!(a.edges(), [0.0, 1.0, 1.0, 2.0]);
     }
 
     #[test]
