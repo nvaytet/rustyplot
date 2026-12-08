@@ -182,14 +182,10 @@ impl TextPipeline {
     /// The figure-absolute x position (in pixels) of the rotated y-label
     /// block, given its unrotated height (its *thickness* once rotated).
     /// Mirrors the left-margin formula in `rustyplot_core::Axes2d::margins`,
-    /// but measures tick-label widths with the real font instead of that
-    /// crate's dependency-free heuristic.
+    /// including its estimate of the tick-label column: measuring the real
+    /// labels here would move the y-label whenever their format changes.
     pub fn ylabel_x(&mut self, axes: &Axes2d, thickness: f32) -> f32 {
-        let (_, ylabels) = axes.yticks();
-        let max_ylabel_width = ylabels
-            .iter()
-            .map(|s| Self::width(&self.shape(s, TICK_FONT_SIZE)))
-            .fold(0.0f32, f32::max);
+        let max_ylabel_width = axes.ytick_column_width();
         axes.rect.x - chrome::TICK_LENGTH - TICK_LABEL_GAP - max_ylabel_width - TICK_LABEL_GAP - thickness
     }
 

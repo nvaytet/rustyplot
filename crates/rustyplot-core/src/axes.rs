@@ -26,6 +26,15 @@ const TICK_LENGTH: f32 = 4.0;
 const TICK_LABEL_GAP: f32 = 3.0;
 const FIGURE_PADDING: f32 = 8.0;
 
+/// Tick labels reserve at least this many characters of width, so the plot
+/// area does not shift sideways as zooming changes the label format (`0.0001`
+/// versus `2e-5`) or length. Labels longer than this still grow the margin.
+const MIN_TICK_LABEL_CHARS: usize = 6;
+
+fn min_label_width() -> f32 {
+    MIN_TICK_LABEL_CHARS as f32 * TICK_FONT_SIZE * CHAR_WIDTH_FACTOR
+}
+
 fn text_width(text: &str, font_size: f32) -> f32 {
     text.chars().count() as f32 * font_size * CHAR_WIDTH_FACTOR
 }
@@ -187,6 +196,17 @@ impl Axes2d {
         axis_ticks(self.view.y_min, self.view.y_max)
     }
 
+    /// Width reserved for the y tick labels: the widest current label, but
+    /// never less than a fixed floor. The renderer positions the rotated
+    /// y-axis label from this too, so both stay put while the labels change.
+    pub fn ytick_column_width(&self) -> f32 {
+        let (_, ylabels) = self.yticks();
+        ylabels
+            .iter()
+            .map(|s| text_width(s, TICK_FONT_SIZE))
+            .fold(min_label_width(), f32::max)
+    }
+
     /// Margins this axes needs around its plot area, given its own decorations.
     ///
     /// `ylabel` runs vertically alongside the y axis, as matplotlib's does.
@@ -197,15 +217,11 @@ impl Axes2d {
     /// rotation swaps width and height.
     fn margins(&self) -> (f32, f32, f32, f32) {
         let (_, xlabels) = self.xticks();
-        let (_, ylabels) = self.yticks();
-        let max_ylabel_width = ylabels
-            .iter()
-            .map(|s| text_width(s, TICK_FONT_SIZE))
-            .fold(0.0f32, f32::max);
+        let max_ylabel_width = self.ytick_column_width();
         let max_xlabel_width = xlabels
             .iter()
             .map(|s| text_width(s, TICK_FONT_SIZE))
-            .fold(0.0f32, f32::max);
+            .fold(min_label_width(), f32::max);
 
         let left = FIGURE_PADDING
             + if self.ylabel.is_empty() {
@@ -275,6 +291,23 @@ mod tests {
         assert!(axes.rect.y > 0.0);
         assert!(axes.rect.width < cell.width);
         assert!(axes.rect.height < cell.height);
+    }
+
+    #[test]
+    fn plot_area_does_not_shift_when_tick_label_format_changes() {
+        let cell = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let rect_for = |lo: f32, hi: f32| {
+            let mut axes = Axes2d::default();
+            axes.view = View2d::new(0.0, 1.0, lo, hi);
+            axes.layout(cell);
+            axes.rect
+        };
+        // Plain ("0.0002"), scientific ("2e-5") and short ("2") labels.
+        let a = rect_for(0.0, 0.0006);
+        let b = rect_for(0.0, 0.00006);
+        let c = rect_for(0.0, 6.0);
+        assert_eq!((a.x, a.width), (b.x, b.width));
+        assert_eq!((a.x, a.width), (c.x, c.width));
     }
 
     #[test]
