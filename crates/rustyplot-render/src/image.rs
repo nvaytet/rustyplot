@@ -154,8 +154,10 @@ impl ImageParams {
     }
 }
 
-/// `([scale, bias], pre)` such that `t = v * pre * scale + bias` maps `clim`
-/// onto `0..1`.
+/// `([lo * pre, 1 / (span * pre)], pre)` such that `t = (v * pre - lo * pre) *
+/// scale` maps `clim` onto `0..1`. The limit is subtracted before scaling, not
+/// folded into a bias: near a large offset a rounded bias would swallow the
+/// differences between neighbouring values.
 pub(crate) fn clim_transform(clim: (f32, f32)) -> ([f32; 2], f32) {
     let (lo, hi) = clim;
     // Computed in f64 so a range wider than f32 can hold still normalises
@@ -165,7 +167,7 @@ pub(crate) fn clim_transform(clim: (f32, f32)) -> ([f32; 2], f32) {
     // zero; pre-scaling the value by a power of two keeps it normal.
     let pre = if span > 1e30 { 2f64.powi(-64) } else { 1.0 };
     let scale = 1.0 / (span * pre);
-    ([scale as f32, (-(lo as f64) * pre * scale) as f32], pre as f32)
+    ([(lo as f64 * pre) as f32, scale as f32], pre as f32)
 }
 
 /// One image's resources. The texture is reused across updates of the same
@@ -551,6 +553,20 @@ fn write_texels(queue: &wgpu::Queue, texture: &wgpu::Texture, data: &[f32], widt
 mod tests {
     use super::*;
     use rustyplot_core::{Colormap, View2d, Viewport};
+
+    #[test]
+    fn clim_transform_separates_neighbouring_values_far_from_zero() {
+        let lo = 100.0f32;
+        let step = |k: u32| f32::from_bits(lo.to_bits() + k);
+        let hi = step(3);
+        let ([off, scale], pre) = clim_transform((lo, hi));
+        // Evaluated in f32, as the shader does.
+        let t = |v: f32| (v * pre - off) * scale;
+        let ts: Vec<f32> = (0..4).map(|k| t(step(k))).collect();
+        assert_eq!(ts[0], 0.0);
+        assert!((ts[3] - 1.0).abs() < 1e-6);
+        assert!(ts.windows(2).all(|w| w[0] < w[1]), "{ts:?}");
+    }
 
     /// Draws `img` over `view` into a `w x h` RGBA target and reads it back.
     /// `None` when the machine has no adapter, so the test is skipped there.

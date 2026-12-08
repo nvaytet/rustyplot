@@ -226,11 +226,19 @@ class ScatterArtist(ColorMapped, PointsArtist):
         self._color_arg = color
 
     def _write(self, xs: np.ndarray, ys: np.ndarray, size=None, color=None, **mapping) -> None:
+        n = xs.size
+        buffers = self._spec()["buffers"]
+        old_n = len(buffers["x"]) // 4
         new_size = self._size_arg if size is None else size
         new_color = self._color_arg if color is None else color
-
-        n = xs.size
-        old_n = len(self._spec()["buffers"]["x"]) // 4
+        if color is None and n == old_n:
+            # Colours unchanged: reuse what was sent, not the caller's array,
+            # which they may since have modified in place.
+            new_color = (
+                from_bytes(buffers["values"])
+                if "values" in buffers
+                else from_bytes(buffers["color"]).reshape(-1, 4)
+            )
         # Converted before anything is committed, so a rejected style leaves
         # the artist exactly as it was rather than poisoning later updates.
         sizes = self._broadcast(to_sizes, new_size, n, old_n, "size")

@@ -12,7 +12,7 @@ struct Uniforms {
 // each point's `value` through the colormap. One bind group per series, so
 // changing the colormap or the limits is a uniform write.
 struct Params {
-    // t = value * pre * clim.x + clim.y
+    // t = (value * pre - clim.x) * clim.y
     clim: vec2<f32>,
     pre: f32,
     cmap: u32,
@@ -73,7 +73,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
     var color = in.color;
     if p.mapped != 0u {
-        let t = clamp(in.value * p.pre * p.clim.x + p.clim.y, 0.0, 1.0);
+        let t = clamp((in.value * p.pre - p.clim.x) * p.clim.y, 0.0, 1.0);
         color = textureLoad(lut_tex, vec2<u32>(u32(t * 255.0 + 0.5), p.cmap), 0);
     }
     return vec4<f32>(color.rgb, color.a * alpha);

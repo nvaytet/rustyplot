@@ -18,7 +18,7 @@ struct Uniforms {
 struct Params {
     // left, right, bottom, top
     extent: vec4<f32>,
-    // t = v * pre * clim.x + clim.y
+    // t = (v * pre - clim.x) * clim.y
     clim: vec2<f32>,
     size: vec2<u32>,
     cmap: u32,
@@ -128,7 +128,7 @@ fn shade(v: f32) -> vec4<f32> {
     if (bitcast<u32>(v) & 0x7f800000u) == 0x7f800000u {
         discard;
     }
-    let t = clamp(v * p.pre * p.clim.x + p.clim.y, 0.0, 1.0);
+    let t = clamp((v * p.pre - p.clim.x) * p.clim.y, 0.0, 1.0);
     let idx = u32(t * 255.0 + 0.5);
     return textureLoad(lut_tex, vec2<u32>(idx, p.cmap), 0);
 }

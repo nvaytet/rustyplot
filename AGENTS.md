@@ -411,7 +411,9 @@ changes, with a reducer you control — not as per-frame rendering.
 - **Sources are images, heatmaps and scatters coloured by value** (`ax.scatter(x, y,
   color=values, cmap=...)`; a 1-D numpy array is values, a tuple or `(n, 3|4)` array is
   colours). A scatter's colormap lookup happens in `scatter.wgsl` from a per-series
-  params bind group, so `cmap`/`vmin`/`vmax` are uniforms.
+  params bind group, so `cmap`/`vmin`/`vmax` are uniforms. Any change to a scatter still rebuilds the
+  axes' whole instance buffer on the CPU (O(n)); skipping that when only the mapping
+  changed is a known follow-up.
 - **The bar is drawn as a 1-cell-wide gradient image** through the ordinary image
   pipeline, so colormapping stays in the shader.
 - **`loc` uses legend-style names, never numeric codes.** Step 1 supports the outside

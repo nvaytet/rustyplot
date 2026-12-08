@@ -807,3 +807,14 @@ def test_colorbar_follows_a_scatter_coloured_by_value_only():
     cb = ax.colorbar(pts)
     assert artists(fig, "colorbar")[0]["props"]["source"] == artists(fig, "scatter")[1]["id"]
     assert cb.orientation == "vertical"
+
+
+def test_changing_only_the_mapping_keeps_the_values_already_sent():
+    fig, ax = rp.subplots()
+    values = np.arange(5, dtype=np.float32)
+    pts = ax.scatter(np.arange(5), np.arange(5), color=values)
+    values[:] = 99  # the caller reuses their array
+    pts.vmax = 10
+    np.testing.assert_allclose(pts.color, np.arange(5))
+    pts.y = np.zeros(5)
+    np.testing.assert_allclose(pts.color, np.arange(5))

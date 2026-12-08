@@ -1,7 +1,7 @@
 //! Scene description: what to draw, independent of how it is drawn.
 
 use crate::axes::Axes2d;
-use crate::image::{Colormap, resolve_clim};
+use crate::image::{Colormap, check_clim, resolve_clim};
 use crate::view::{Rect, View2d, Viewport};
 
 /// A set of points with per-point size (in pixels) and RGBA colour.
@@ -32,6 +32,7 @@ pub enum SeriesError {
     InvalidImage(String),
     InvalidHeatmap(String),
     InvalidColorbar(String),
+    InvalidScatter(String),
 }
 
 impl core::fmt::Display for SeriesError {
@@ -45,7 +46,10 @@ impl core::fmt::Display for SeriesError {
                 f,
                 "`{field}` has {found} elements but `x` has {expected}; all series arrays must be the same length"
             ),
-            Self::InvalidImage(msg) | Self::InvalidHeatmap(msg) | Self::InvalidColorbar(msg) => f.write_str(msg),
+            Self::InvalidImage(msg)
+            | Self::InvalidHeatmap(msg)
+            | Self::InvalidColorbar(msg)
+            | Self::InvalidScatter(msg) => f.write_str(msg),
         }
     }
 }
@@ -101,7 +105,7 @@ impl ScatterSeries {
                 found: values.len(),
             });
         }
-        Ok(())
+        check_clim(self.vmin, self.vmax).map_err(SeriesError::InvalidScatter)
     }
 
     /// Index of the point closest to a pixel position, within `max_px`.
@@ -116,16 +120,19 @@ impl ScatterSeries {
         vp: Viewport,
         max_px: f32,
     ) -> Option<(usize, f32)> {
-        nearest_point(&self.x, &self.y, px, py, view, vp, max_px)
+        // A point the renderer hides for want of a value must not be pickable.
+        nearest_point(&self.x, &self.y, self.values.as_deref(), px, py, view, vp, max_px)
     }
 }
 
 /// Index of the point in `(xs, ys)` closest to a pixel position, within
 /// `max_px`. Shared by [`ScatterSeries::nearest`] and [`LineSeries::nearest`]
 /// since both are, at the point level, the same brute-force pixel-space search.
+#[allow(clippy::too_many_arguments)]
 fn nearest_point(
     xs: &[f32],
     ys: &[f32],
+    values: Option<&[f32]>,
     px: f32,
     py: f32,
     view: &View2d,
@@ -139,7 +146,7 @@ fn nearest_point(
     for i in 0..xs.len() {
         let x = xs[i];
         let y = ys[i];
-        if !x.is_finite() || !y.is_finite() {
+        if !x.is_finite() || !y.is_finite() || values.is_some_and(|v| !v[i].is_finite()) {
             continue;
         }
         let dx = (x - view.x_min) * sx - px;
@@ -228,7 +235,7 @@ impl LineSeries {
         if self.marker.is_none() {
             return None;
         }
-        nearest_point(&self.x, &self.y, px, py, view, vp, max_px)
+        nearest_point(&self.x, &self.y, None, px, py, view, vp, max_px)
     }
 }
 
@@ -343,6 +350,28 @@ mod tests {
         // Data (1,1) sits at the centre of a 100x100 viewport.
         let hit = s.nearest(50.0, 50.0, &view, vp, 10.0);
         assert_eq!(hit.map(|(i, _)| i), Some(1));
+    }
+
+    #[test]
+    fn nearest_skips_points_hidden_for_want_of_a_value() {
+        let mut s = ScatterSeries::new(vec![1.0, 1.0], vec![1.0, 1.0], 4.0, [0.0; 4]);
+        s.color.clear();
+        s.values = Some(vec![f32::NAN, 3.0]);
+        let view = View2d::new(0.0, 2.0, 0.0, 2.0);
+        let hit = s.nearest(50.0, 50.0, &view, Viewport::new(100.0, 100.0), 10.0);
+        assert_eq!(hit.map(|(i, _)| i), Some(1));
+    }
+
+    #[test]
+    fn validate_rejects_bad_colour_limits() {
+        let mut s = ScatterSeries::new(vec![0.0], vec![0.0], 4.0, [0.0; 4]);
+        s.color.clear();
+        s.values = Some(vec![1.0]);
+        for (vmin, vmax) in [(Some(f32::NAN), None), (None, Some(f32::INFINITY)), (Some(2.0), Some(1.0))] {
+            s.vmin = vmin;
+            s.vmax = vmax;
+            assert!(matches!(s.validate(), Err(SeriesError::InvalidScatter(_))), "{vmin:?} {vmax:?}");
+        }
     }
 
     #[test]
