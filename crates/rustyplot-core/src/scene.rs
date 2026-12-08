@@ -21,6 +21,7 @@ pub enum SeriesError {
         found: usize,
     },
     InvalidImage(String),
+    InvalidHeatmap(String),
 }
 
 impl core::fmt::Display for SeriesError {
@@ -34,7 +35,7 @@ impl core::fmt::Display for SeriesError {
                 f,
                 "`{field}` has {found} elements but `x` has {expected}; all series arrays must be the same length"
             ),
-            Self::InvalidImage(msg) => f.write_str(msg),
+            Self::InvalidImage(msg) | Self::InvalidHeatmap(msg) => f.write_str(msg),
         }
     }
 }

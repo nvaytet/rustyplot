@@ -24,10 +24,15 @@ from ._data import (
     to_colors,
     to_extent,
     to_float32,
+    to_grid_coords,
     to_image,
     to_sizes,
     to_xy,
 )
+
+
+# Distinguishes "not passed" from an explicit `None` in `set()`.
+_UNSET = object()
 
 
 class Artist:
@@ -225,18 +230,12 @@ class LineArtist(PointsArtist):
         self._figure._update_artist(self._id, buffers={"x": xs.tobytes(), "y": ys.tobytes()})
 
 
-class ImageArtist(Artist):
-    """A scalar image on a regular grid, returned by [`Axes.image`][rustyplot.Axes.image].
+class ScalarFieldArtist(Artist):
+    """Shared `z` and colour mapping of the grid artists (image and heatmap).
 
     Changing `cmap`, `vmin` or `vmax` is a cheap uniform write on the GPU; the
     values are only re-uploaded when `z` changes.
     """
-
-    def __init__(self, figure, artist_id: int, extent_arg) -> None:
-        super().__init__(figure, artist_id)
-        # As passed, so a `z` of a new shape without an explicit extent gets
-        # the default extent for that shape.
-        self._extent_arg = extent_arg
 
     def _props(self) -> dict:
         return self._spec()["props"]
@@ -250,23 +249,6 @@ class ImageArtist(Artist):
     @z.setter
     def z(self, value) -> None:
         self.set(z=value)
-
-    @property
-    def extent(self) -> tuple[float, float, float, float]:
-        """`(left, right, bottom, top)` in data coordinates."""
-        return tuple(self._props()["extent"])
-
-    @extent.setter
-    def extent(self, value) -> None:
-        self.set(extent=value)
-
-    @property
-    def origin(self) -> str:
-        return self._props()["origin"]
-
-    @origin.setter
-    def origin(self, value: str) -> None:
-        self.set(origin=value)
 
     @property
     def cmap(self) -> str:
@@ -294,14 +276,42 @@ class ImageArtist(Artist):
     def vmax(self, value) -> None:
         self.set(vmax=value)
 
-    _UNSET = object()
+    def set(self, **kwargs):
+        raise NotImplementedError
+
+
+class ImageArtist(ScalarFieldArtist):
+    """A scalar image on a regular grid, returned by [`Axes.image`][rustyplot.Axes.image]."""
+
+    def __init__(self, figure, artist_id: int, extent_arg) -> None:
+        super().__init__(figure, artist_id)
+        # As passed, so a `z` of a new shape without an explicit extent gets
+        # the default extent for that shape.
+        self._extent_arg = extent_arg
+
+    @property
+    def extent(self) -> tuple[float, float, float, float]:
+        """`(left, right, bottom, top)` in data coordinates."""
+        return tuple(self._props()["extent"])
+
+    @extent.setter
+    def extent(self, value) -> None:
+        self.set(extent=value)
+
+    @property
+    def origin(self) -> str:
+        return self._props()["origin"]
+
+    @origin.setter
+    def origin(self, value: str) -> None:
+        self.set(origin=value)
 
     def set(self, *, z=_UNSET, extent=_UNSET, origin=_UNSET, cmap=_UNSET, vmin=_UNSET, vmax=_UNSET):
         """Change several properties in one update, and so one redraw.
 
         >>> img.set(z=new_frame, vmin=0, vmax=1)
         """
-        unset = self._UNSET
+        unset = _UNSET
         old = self._props()
         buffers = {}
         if z is not unset:
@@ -336,4 +346,75 @@ class ImageArtist(Artist):
             buffers=buffers,
         )
         self._extent_arg = extent_arg
+        return self
+
+
+class HeatmapArtist(ScalarFieldArtist):
+    """A scalar field on a rectilinear grid, returned by [`Axes.heatmap`][rustyplot.Axes.heatmap].
+
+    `x` and `y` are kept as given, centres or edges, ascending or descending.
+    """
+
+    @property
+    def x(self) -> np.ndarray:
+        """The x coordinates as given: cell centres or edges, float32, read-only."""
+        return from_bytes(self._spec()["buffers"]["x"])
+
+    @x.setter
+    def x(self, value) -> None:
+        self.set(x=value)
+
+    @property
+    def y(self) -> np.ndarray:
+        """The y coordinates as given: cell centres or edges, float32, read-only."""
+        return from_bytes(self._spec()["buffers"]["y"])
+
+    @y.setter
+    def y(self, value) -> None:
+        self.set(y=value)
+
+    def set(
+        self,
+        *,
+        z=_UNSET,
+        x=_UNSET,
+        y=_UNSET,
+        cmap=_UNSET,
+        vmin=_UNSET,
+        vmax=_UNSET,
+    ):
+        """Change several properties in one update, and so one redraw.
+
+        A new `z` of a different shape needs matching `x` and `y` in the same
+        call, since the old coordinates would no longer fit:
+
+        >>> hm.set(z=new_z, x=new_x, y=new_y)
+        """
+        unset = _UNSET
+        old = self._props()
+        buffers = self._spec()["buffers"]
+        if z is not unset:
+            data = to_image(z)
+            ny, nx = data.shape
+        else:
+            ny, nx = old["ny"], old["nx"]
+        new = {}
+        if z is not unset:
+            new["z"] = data.tobytes()
+        for name, value, n in (("x", x, nx), ("y", y, ny)):
+            if value is not unset:
+                new[name] = to_grid_coords(value, n, name).tobytes()
+            else:
+                # Re-checked against the shape `z` is about to have.
+                to_grid_coords(from_bytes(buffers[name]), n, name)
+        new_cmap = old["cmap"] if cmap is unset else check_choice(cmap, COLORMAPS, "cmap")
+        new_vmin, new_vmax = check_clim(
+            old["vmin"] if vmin is unset else vmin,
+            old["vmax"] if vmax is unset else vmax,
+        )
+        self._figure._update_artist(
+            self._id,
+            props={"nx": nx, "ny": ny, "cmap": new_cmap, "vmin": new_vmin, "vmax": new_vmax},
+            buffers=new,
+        )
         return self

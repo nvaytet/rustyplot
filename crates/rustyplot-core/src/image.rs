@@ -61,6 +61,40 @@ impl Colormap {
     }
 }
 
+/// The `(vmin, vmax)` actually mapped onto the colormap, resolving `None`
+/// from the finite values of `z`. Never returns an empty range.
+pub fn resolve_clim(z: &[f32], vmin: Option<f32>, vmax: Option<f32>) -> (f32, f32) {
+    let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+    if vmin.is_none() || vmax.is_none() {
+        for &v in z.iter().filter(|v| v.is_finite()) {
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+    }
+    let lo = vmin.unwrap_or(if lo.is_finite() { lo } else { 0.0 });
+    let hi = vmax.unwrap_or(if hi.is_finite() { hi } else { 1.0 });
+    if lo < hi {
+        (lo, hi)
+    } else {
+        // Wide enough to survive f32 rounding at large magnitudes.
+        let d = (lo.abs() * 1e-3).max(0.5);
+        (lo - d, lo + d)
+    }
+}
+
+/// Checks shared by every scalar-field artist: finite, ordered colour limits.
+pub(crate) fn check_clim(vmin: Option<f32>, vmax: Option<f32>) -> Result<(), String> {
+    if [vmin, vmax].iter().flatten().any(|v| !v.is_finite()) {
+        return Err("`vmin` and `vmax` must be finite".into());
+    }
+    if let (Some(lo), Some(hi)) = (vmin, vmax)
+        && lo >= hi
+    {
+        return Err(format!("`vmin` ({lo}) must be less than `vmax` ({hi})"));
+    }
+    Ok(())
+}
+
 /// Scalar data on a regular grid, drawn as one textured quad.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImageSeries {
@@ -124,36 +158,12 @@ impl ImageSeries {
                 self.extent
             ));
         }
-        if [self.vmin, self.vmax].iter().flatten().any(|v| !v.is_finite()) {
-            return bad("`vmin` and `vmax` must be finite".into());
-        }
-        if let (Some(lo), Some(hi)) = (self.vmin, self.vmax)
-            && lo >= hi
-        {
-            return bad(format!("`vmin` ({lo}) must be less than `vmax` ({hi})"));
-        }
-        Ok(())
+        check_clim(self.vmin, self.vmax).or_else(bad)
     }
 
-    /// The `(vmin, vmax)` actually mapped onto the colormap, resolving `None`
-    /// from the finite values of `z`. Never returns an empty range.
+    /// The `(vmin, vmax)` actually mapped onto the colormap; see [`resolve_clim`].
     pub fn clim(&self) -> (f32, f32) {
-        let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
-        if self.vmin.is_none() || self.vmax.is_none() {
-            for &v in self.z.iter().filter(|v| v.is_finite()) {
-                lo = lo.min(v);
-                hi = hi.max(v);
-            }
-        }
-        let lo = self.vmin.unwrap_or(if lo.is_finite() { lo } else { 0.0 });
-        let hi = self.vmax.unwrap_or(if hi.is_finite() { hi } else { 1.0 });
-        if lo < hi {
-            (lo, hi)
-        } else {
-            // Wide enough to survive f32 rounding at large magnitudes.
-            let d = (lo.abs() * 1e-3).max(0.5);
-            (lo - d, lo + d)
-        }
+        resolve_clim(&self.z, self.vmin, self.vmax)
     }
 
     /// `(left, right)` and `(bottom, top)` of the image in data coordinates.

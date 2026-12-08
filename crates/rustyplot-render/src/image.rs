@@ -1,8 +1,10 @@
-//! GPU side of `ImageSeries`: the Z texture, the shared colormap table and the
-//! pipeline that draws one quad per image. See `image.wgsl`.
+//! GPU side of `ImageSeries` and `HeatmapSeries`: the Z texture, the shared
+//! colormap table and the pipeline that draws one quad per grid. The two differ
+//! only in how a pixel finds its cell (see `image.wgsl`), so they share all of
+//! this and a heatmap just adds two edge textures.
 
 use bytemuck::{Pod, Zeroable};
-use rustyplot_core::{ArtistId, ImageSeries, Origin};
+use rustyplot_core::{Artist, ArtistId, Axes2d, HeatmapSeries, ImageSeries, Origin};
 use wgpu::util::DeviceExt;
 
 /// Rows of 256 sRGBA bytes, in the order of `Colormap::ALL`. Regenerate with
@@ -17,14 +19,80 @@ struct ImageParams {
     clim: [f32; 2],
     size: [u32; 2],
     cmap: u32,
-    flip: u32,
+    flip_x: u32,
+    flip_y: u32,
+    /// `MODE_AFFINE` or `MODE_EDGES`.
+    mode: u32,
     pre: f32,
-    _pad: u32,
+    _pad: [u32; 3],
+}
+
+const MODE_AFFINE: u32 = 0;
+const MODE_EDGES: u32 = 1;
+
+/// What the renderer needs from either kind of grid artist, borrowed.
+pub(crate) struct Grid<'a> {
+    z: &'a [f32],
+    nx: usize,
+    ny: usize,
+    extent: [f32; 4],
+    clim: (f32, f32),
+    cmap: u32,
+    flip: (bool, bool),
+    /// Ascending x and y cell edges; `None` for a uniform grid.
+    edges: Option<(&'a [f32], &'a [f32])>,
+}
+
+impl<'a> Grid<'a> {
+    fn image(img: &'a ImageSeries) -> Self {
+        Self {
+            z: &img.z,
+            nx: img.nx,
+            ny: img.ny,
+            extent: img.extent,
+            clim: img.clim(),
+            cmap: img.cmap.index(),
+            flip: (false, matches!(img.origin, Origin::Upper)),
+            edges: None,
+        }
+    }
+
+    fn heatmap(h: &'a HeatmapSeries) -> Self {
+        let ((x0, x1), (y0, y1)) = h.bounds();
+        Self {
+            z: &h.z,
+            nx: h.nx,
+            ny: h.ny,
+            extent: [x0, x1, y0, y1],
+            clim: h.clim(),
+            cmap: h.cmap.index(),
+            flip: (h.x.flip, h.y.flip),
+            edges: Some((&h.x.edges, &h.y.edges)),
+        }
+    }
+
+    /// The grid artists of one axes, in draw-list order.
+    pub(crate) fn of_axes(axes: &'a Axes2d) -> impl Iterator<Item = (ArtistId, Grid<'a>)> {
+        axes.artists.iter().filter_map(|(id, a)| match a {
+            Artist::Image(i) => Some((*id, Grid::image(i))),
+            Artist::Heatmap(h) => Some((*id, Grid::heatmap(h))),
+            _ => None,
+        })
+    }
+
+    /// Largest texture side this grid needs: edge textures have one more
+    /// texel than there are cells.
+    fn texture_side(&self) -> usize {
+        match self.edges {
+            Some(_) => self.nx.max(self.ny) + 1,
+            None => self.nx.max(self.ny),
+        }
+    }
 }
 
 impl ImageParams {
-    fn new(img: &ImageSeries) -> Self {
-        let (lo, hi) = img.clim();
+    fn new(img: &Grid) -> Self {
+        let (lo, hi) = img.clim;
         // t = v * scale + bias, computed in f64 so a range wider than f32 can
         // hold still normalises instead of overflowing in the shader.
         let span = hi as f64 - lo as f64;
@@ -36,10 +104,12 @@ impl ImageParams {
             extent: img.extent,
             clim: [scale as f32, (-(lo as f64) * pre * scale) as f32],
             size: [img.nx as u32, img.ny as u32],
-            cmap: img.cmap.index(),
-            flip: matches!(img.origin, Origin::Upper) as u32,
+            cmap: img.cmap,
+            flip_x: img.flip.0 as u32,
+            flip_y: img.flip.1 as u32,
+            mode: if img.edges.is_some() { MODE_EDGES } else { MODE_AFFINE },
             pre: pre as f32,
-            _pad: 0,
+            _pad: [0; 3],
         }
     }
 }
@@ -56,12 +126,23 @@ pub(crate) struct ImageGpu {
     /// runs on every artist change, not only this image's.
     uploaded_z: Vec<f32>,
     uploaded_params: ImageParams,
+    /// Present for a heatmap only.
+    edges: Option<EdgesGpu>,
+}
+
+struct EdgesGpu {
+    x: wgpu::Texture,
+    y: wgpu::Texture,
+    uploaded: (Vec<f32>, Vec<f32>),
 }
 
 pub(crate) struct ImagePipeline {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     lut: wgpu::TextureView,
+    /// Bound in place of the edge textures by a uniform grid, which never
+    /// reads them.
+    no_edges: wgpu::TextureView,
 }
 
 impl ImagePipeline {
@@ -96,6 +177,8 @@ impl ImagePipeline {
                 },
                 unfilterable(1),
                 unfilterable(2),
+                unfilterable(3),
+                unfilterable(4),
             ],
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -166,26 +249,39 @@ impl ImagePipeline {
             )
             .create_view(&wgpu::TextureViewDescriptor::default());
 
-        Self { pipeline, layout, lut }
+        let no_edges = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("unused edges"),
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R32Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
+
+        Self { pipeline, layout, lut, no_edges }
     }
 
-    /// Bring `gpus` in line with the image artists of one axes.
+    /// Bring `gpus` in line with the grid artists of one axes.
     pub(crate) fn sync<'a>(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         gpus: &mut Vec<ImageGpu>,
-        images: impl Iterator<Item = (ArtistId, &'a ImageSeries)>,
+        images: impl Iterator<Item = (ArtistId, Grid<'a>)>,
     ) {
         let mut old = std::mem::take(gpus);
         let max = device.limits().max_texture_dimension_2d as usize;
         for (id, img) in images {
-            if img.nx > max || img.ny > max {
+            if img.texture_side() > max {
                 // Callers that can report an error (the wasm entry point) check
                 // first; this keeps any other caller from creating an invalid
                 // texture.
                 log::error!(
-                    "skipping a {} x {} image: the device's texture limit is {max} pixels per side",
+                    "skipping a {} x {} grid: the device's texture limit is {max} texels per side",
                     img.ny,
                     img.nx
                 );
@@ -193,20 +289,30 @@ impl ImagePipeline {
             }
             let mut gpu = match old.iter().position(|g| g.id == id) {
                 Some(i) => old.swap_remove(i),
-                None => self.create(device, queue, id, img),
+                None => self.create(device, queue, id, &img),
             };
-            if gpu.size != (img.nx, img.ny) {
-                gpu = self.create(device, queue, id, img);
+            if gpu.size != (img.nx, img.ny) || gpu.edges.is_some() != img.edges.is_some() {
+                gpu = self.create(device, queue, id, &img);
             } else {
                 // Bitwise, so a NaN texel does not make an unchanged image
                 // look modified on every sync.
-                let same_z = gpu.uploaded_z.len() == img.z.len()
-                    && gpu.uploaded_z.iter().zip(&img.z).all(|(a, b)| a.to_bits() == b.to_bits());
+                let same_z = bits_equal(&gpu.uploaded_z, img.z);
                 if !same_z {
-                    write_z(queue, &gpu.texture, img);
-                    gpu.uploaded_z.clone_from(&img.z);
+                    write_texels(queue, &gpu.texture, img.z, img.nx, img.ny);
+                    gpu.uploaded_z.clear();
+                    gpu.uploaded_z.extend_from_slice(img.z);
                 }
-                let params = ImageParams::new(img);
+                if let (Some(on_gpu), Some((x, y))) = (&mut gpu.edges, img.edges) {
+                    if !bits_equal(&on_gpu.uploaded.0, x) {
+                        write_texels(queue, &on_gpu.x, x, x.len(), 1);
+                        on_gpu.uploaded.0 = x.to_vec();
+                    }
+                    if !bits_equal(&on_gpu.uploaded.1, y) {
+                        write_texels(queue, &on_gpu.y, y, y.len(), 1);
+                        on_gpu.uploaded.1 = y.to_vec();
+                    }
+                }
+                let params = ImageParams::new(&img);
                 if params != gpu.uploaded_params {
                     queue.write_buffer(&gpu.params, 0, bytemuck::bytes_of(&params));
                     gpu.uploaded_params = params;
@@ -222,23 +328,20 @@ impl ImagePipeline {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         id: ArtistId,
-        img: &ImageSeries,
+        img: &Grid,
     ) -> ImageGpu {
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("image values"),
-            size: wgpu::Extent3d {
-                width: img.nx as u32,
-                height: img.ny as u32,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R32Float,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
+        let texture = r32_texture(device, queue, "grid values", img.z, img.nx, img.ny);
+        let edges = img.edges.map(|(x, y)| EdgesGpu {
+            x: r32_texture(device, queue, "x edges", x, x.len(), 1),
+            y: r32_texture(device, queue, "y edges", y, y.len(), 1),
+            uploaded: (x.to_vec(), y.to_vec()),
         });
-        write_z(queue, &texture, img);
+        let edge_view = |pick: fn(&EdgesGpu) -> &wgpu::Texture| {
+            edges
+                .as_ref()
+                .map(|e| pick(e).create_view(&wgpu::TextureViewDescriptor::default()))
+        };
+        let (xe_view, ye_view) = (edge_view(|e| &e.x), edge_view(|e| &e.y));
         let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("image params"),
             contents: bytemuck::bytes_of(&ImageParams::new(img)),
@@ -261,6 +364,14 @@ impl ImagePipeline {
                     binding: 2,
                     resource: wgpu::BindingResource::TextureView(&self.lut),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(xe_view.as_ref().unwrap_or(&self.no_edges)),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(ye_view.as_ref().unwrap_or(&self.no_edges)),
+                },
             ],
         });
         ImageGpu {
@@ -269,8 +380,9 @@ impl ImagePipeline {
             params,
             bind_group,
             size: (img.nx, img.ny),
-            uploaded_z: img.z.clone(),
+            uploaded_z: img.z.to_vec(),
             uploaded_params: ImageParams::new(img),
+            edges,
         }
     }
 
@@ -288,7 +400,38 @@ impl ImagePipeline {
     }
 }
 
-fn write_z(queue: &wgpu::Queue, texture: &wgpu::Texture, img: &ImageSeries) {
+fn bits_equal(a: &[f32], b: &[f32]) -> bool {
+    // Bitwise, so a NaN texel does not make unchanged data look modified.
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.to_bits() == b.to_bits())
+}
+
+fn r32_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    data: &[f32],
+    width: usize,
+    height: usize,
+) -> wgpu::Texture {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: width as u32,
+            height: height as u32,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R32Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    write_texels(queue, &texture, data, width, height);
+    texture
+}
+
+fn write_texels(queue: &wgpu::Queue, texture: &wgpu::Texture, data: &[f32], width: usize, height: usize) {
     queue.write_texture(
         wgpu::TexelCopyTextureInfo {
             texture,
@@ -296,15 +439,15 @@ fn write_z(queue: &wgpu::Queue, texture: &wgpu::Texture, img: &ImageSeries) {
             origin: wgpu::Origin3d::ZERO,
             aspect: wgpu::TextureAspect::All,
         },
-        bytemuck::cast_slice(&img.z),
+        bytemuck::cast_slice(data),
         wgpu::TexelCopyBufferLayout {
             offset: 0,
-            bytes_per_row: Some(img.nx as u32 * 4),
-            rows_per_image: Some(img.ny as u32),
+            bytes_per_row: Some(width as u32 * 4),
+            rows_per_image: Some(height as u32),
         },
         wgpu::Extent3d {
-            width: img.nx as u32,
-            height: img.ny as u32,
+            width: width as u32,
+            height: height as u32,
             depth_or_array_layers: 1,
         },
     );
@@ -317,7 +460,7 @@ mod tests {
 
     /// Draws `img` over `view` into a `w x h` RGBA target and reads it back.
     /// `None` when the machine has no adapter, so the test is skipped there.
-    fn render(img: &ImageSeries, view: View2d, w: u32, h: u32, format: wgpu::TextureFormat) -> Option<Vec<[u8; 4]>> {
+    fn render(img: Grid, view: View2d, w: u32, h: u32, format: wgpu::TextureFormat) -> Option<Vec<[u8; 4]>> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster_block(instance.request_adapter(&Default::default())).ok()?;
         let (device, queue) = pollster_block(adapter.request_device(&Default::default())).ok()?;
@@ -429,7 +572,7 @@ mod tests {
     // quadrant is one data cell. Row 0 of the *image* is the lowest value row.
     fn quadrants(img: &ImageSeries, format: wgpu::TextureFormat) -> Option<[[u8; 4]; 4]> {
         let (w, h) = (64, 64);
-        let px = render(img, View2d::new(0.0, 2.0, 0.0, 2.0), w, h, format)?;
+        let px = render(Grid::image(img), View2d::new(0.0, 2.0, 0.0, 2.0), w, h, format)?;
         let at = |x: u32, y: u32| px[(y * w + x) as usize];
         // [top-left, top-right, bottom-left, bottom-right]; pixel y grows down.
         Some([at(16, 16), at(48, 16), at(16, 48), at(48, 48)])
@@ -485,5 +628,37 @@ mod tests {
         assert!(close(q[3], lut(Colormap::Gray, 0)), "{q:?}");
         assert!(close(q[0], lut(Colormap::Gray, 255)), "{q:?}");
         assert!(close(q[1], lut(Colormap::Gray, 255)), "{q:?}");
+    }
+
+    /// Pixel columns of a 64 px wide render of `h` over `0..4` in x (one row).
+    fn heatmap_row(h: &HeatmapSeries) -> Option<Vec<[u8; 4]>> {
+        let px = render(Grid::heatmap(h), View2d::new(0.0, 4.0, 0.0, 1.0), 64, 4, wgpu::TextureFormat::Rgba8Unorm)?;
+        Some(px[..64].to_vec())
+    }
+
+    #[test]
+    fn heatmap_finds_cells_on_uneven_edges_and_honours_flips() {
+        // Cells [0,1), [1,1) (zero width), [1,4): values 0, 5, 9.
+        let mut h = HeatmapSeries::new(vec![0.0, 5.0, 9.0], 3, 1, &[0.0, 1.0, 1.0, 4.0], &[0.0, 1.0]).unwrap();
+        h.vmin = Some(0.0);
+        h.vmax = Some(9.0);
+        let Some(row) = heatmap_row(&h) else {
+            eprintln!("no GPU adapter; skipping");
+            return;
+        };
+        let first = lut(Colormap::Viridis, 0);
+        let last = lut(Colormap::Viridis, 255);
+        assert!(close(row[8], first), "{:?}", row[8]);
+        assert!(close(row[20], last), "{:?}", row[20]);
+        assert!(close(row[60], last), "{:?}", row[60]);
+        // The zero-width cell (value 5) never appears.
+        let mid = lut(Colormap::Viridis, 142);
+        assert!(!row.iter().any(|p| close(*p, mid)));
+
+        // The same picture described with descending x, with z in that order.
+        let mut d = HeatmapSeries::new(vec![9.0, 5.0, 0.0], 3, 1, &[4.0, 1.0, 1.0, 0.0], &[0.0, 1.0]).unwrap();
+        d.vmin = Some(0.0);
+        d.vmax = Some(9.0);
+        assert_eq!(heatmap_row(&d).unwrap(), row);
     }
 }

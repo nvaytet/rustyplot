@@ -1,5 +1,7 @@
-// A scalar image on a uniform grid: one quad in data space, with the cell
-// lookup and colormapping done per fragment. The values stay in an R32Float
+// A scalar field on a grid: one quad in data space, with the cell lookup and
+// colormapping done per fragment. `locate` is the only part that differs
+// between a uniform image (affine) and a rectilinear heatmap (binary search
+// over the cell edges); everything after it is shared. The values stay in an R32Float
 // texture and the colormap in a small LUT, so changing the colormap or the
 // limits is a uniform write rather than a re-upload.
 //
@@ -20,22 +22,28 @@ struct Params {
     clim: vec2<f32>,
     size: vec2<u32>,
     cmap: u32,
-    // 1 when row 0 is at the top of the extent
-    flip: u32,
+    // 1 when index 0 along that axis is at the high end of the extent
+    flip_x: u32,
+    flip_y: u32,
+    // 0: uniform cells across the extent; 1: search the edge textures
+    mode: u32,
     // v is multiplied by this first, to keep the scale normal for huge ranges
     pre: f32,
-    _pad: u32,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(1) @binding(0) var<uniform> p: Params;
 @group(1) @binding(1) var z_tex: texture_2d<f32>;
 @group(1) @binding(2) var lut_tex: texture_2d<f32>;
+// Ascending cell edges as one-row textures; size.x + 1 and size.y + 1 texels.
+@group(1) @binding(3) var x_edges: texture_2d<f32>;
+@group(1) @binding(4) var y_edges: texture_2d<f32>;
 
 struct VsOut {
     @builtin(position) clip_position: vec4<f32>,
     // 0..1 across the extent, y pointing up
     @location(0) uv: vec2<f32>,
+    @location(1) world: vec2<f32>,
 };
 
 @vertex
@@ -45,18 +53,54 @@ fn vs_main(@builtin(vertex_index) vertex_index: u32) -> VsOut {
     var out: VsOut;
     out.clip_position = vec4<f32>(world * u.scale + u.offset, 0.0, 1.0);
     out.uv = uv;
+    out.world = world;
     return out;
+}
+
+// Index of the cell holding `x`: the last edge <= x, clamped to a valid cell.
+// 16 steps cover any texture up to 65536 texels, and a fixed count keeps the
+// whole warp in step. Equal neighbouring edges resolve to the later cell,
+// so a zero-width cell is never picked for a pixel inside the grid.
+fn search(tex: texture_2d<f32>, n: u32, x: f32) -> u32 {
+    var lo = 0u;
+    var hi = n;
+    for (var step = 0u; step < 16u; step++) {
+        if hi - lo <= 1u {
+            break;
+        }
+        let mid = (lo + hi) / 2u;
+        if textureLoad(tex, vec2<u32>(mid, 0u), 0).r <= x {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
+}
+
+fn locate(in: VsOut) -> vec2<u32> {
+    var cell: vec2<u32>;
+    if p.mode == 1u {
+        cell = vec2<u32>(search(x_edges, p.size.x, in.world.x), search(y_edges, p.size.y, in.world.y));
+    } else {
+        cell = vec2<u32>(
+            min(u32(in.uv.x * f32(p.size.x)), p.size.x - 1u),
+            min(u32(in.uv.y * f32(p.size.y)), p.size.y - 1u),
+        );
+    }
+    if p.flip_x == 1u {
+        cell.x = p.size.x - 1u - cell.x;
+    }
+    // Cells count up from the bottom; texel row 0 is z's row 0.
+    if p.flip_y == 1u {
+        cell.y = p.size.y - 1u - cell.y;
+    }
+    return cell;
 }
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let col = min(u32(in.uv.x * f32(p.size.x)), p.size.x - 1u);
-    var row = min(u32(in.uv.y * f32(p.size.y)), p.size.y - 1u);
-    // `uv.y` counts up from the bottom; texel row 0 is z's row 0.
-    if p.flip == 1u {
-        row = p.size.y - 1u - row;
-    }
-    let v = textureLoad(z_tex, vec2<u32>(col, row), 0).r;
+    let v = textureLoad(z_tex, locate(in), 0).r;
     // NaN and infinity are transparent. Tested on the bits, since WGSL gives
     // no guarantee that a float comparison against NaN survives optimisation.
     if (bitcast<u32>(v) & 0x7f800000u) == 0x7f800000u {

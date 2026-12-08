@@ -539,3 +539,61 @@ def test_image_validates_extent_and_limits_in_float32():
         ax.image(np.zeros((2, 2)), vmax=float("nan"))
     with pytest.raises(ValueError, match="finite"):
         ax.image(np.zeros((2, 2)), vmin=1e300)
+
+
+def test_heatmap_adds_an_artist_with_coordinates_as_binary_buffers():
+    z = np.arange(6, dtype=np.float64).reshape(2, 3)
+    x = np.array([0, 1, 10, 100.0])
+    fig, ax = rp.subplots()
+    hm = ax.heatmap(x, [0, 5, 6], z)
+    (spec,) = artists(fig, "heatmap")
+    assert spec["buffers"]["z"] == z.astype(np.float32).tobytes()
+    assert spec["buffers"]["x"] == x.astype(np.float32).tobytes()
+    assert spec["props"] == {"nx": 3, "ny": 2, "cmap": "viridis", "vmin": None, "vmax": None}
+    np.testing.assert_array_equal(hm.y, [0, 5, 6])
+
+
+def test_heatmap_accepts_centres_and_descending_coordinates():
+    _, ax = rp.subplots()
+    z = np.zeros((2, 3))
+    ax.heatmap([0, 1, 3], [0, 1], z)
+    ax.heatmap([3, 2, 1, 0], [1, 0, -1], z)
+    ax.heatmap([1, 1, 2, 3], [0, 1], z)
+
+
+@pytest.mark.parametrize(
+    "x, y, match",
+    [
+        ([0, 1, 2, 3, 4], [0, 1], r"3 values.*4 values"),
+        ([0, 1, 3], [0, 1, 2, 3], r"2 values.*3 values"),
+        ([0, 2, 1], [0, 1], "sorted"),
+        ([0, np.nan, 1], [0, 1], "finite"),
+        ([1, 1, 1], [0, 1], "no extent"),
+        ([0, 1, 2], np.zeros((2, 2)), "one-dimensional"),
+    ],
+)
+def test_heatmap_rejects_bad_coordinates_with_advice(x, y, match):
+    _, ax = rp.subplots()
+    with pytest.raises(ValueError, match=match):
+        ax.heatmap(x, y, np.zeros((2, 3)))
+
+
+def test_heatmap_single_cell_needs_edges():
+    _, ax = rp.subplots()
+    ax.heatmap([0, 2], [0, 1], np.zeros((1, 1)))
+    with pytest.raises(ValueError, match="2 cell edges"):
+        ax.heatmap([1], [0.5], np.zeros((1, 1)))
+
+
+def test_heatmap_update_checks_coordinates_against_the_new_shape():
+    fig, ax = rp.subplots()
+    hm = ax.heatmap([0, 1, 3], [0, 1], np.zeros((2, 3)))
+    before = artists(fig)[0]
+    with pytest.raises(ValueError, match="x"):
+        hm.z = np.zeros((2, 5))
+    assert artists(fig)[0] is before
+    hm.set(z=np.zeros((3, 2)), x=[0, 4], y=[0, 1, 2])
+    assert (hm.z.shape, hm.x.tolist(), hm.y.tolist()) == ((3, 2), [0, 4], [0, 1, 2])
+    hm.cmap = "magma"
+    assert hm.cmap == "magma"
+    assert hm.z.shape == (3, 2)

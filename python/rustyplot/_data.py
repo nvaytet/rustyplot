@@ -76,6 +76,45 @@ def to_extent(extent, nx: int, ny: int) -> tuple[float, float, float, float]:
     return (left, right, bottom, top)
 
 
+def to_grid_coords(values, n: int, name: str) -> np.ndarray:
+    """Validate `x` or `y` of a heatmap whose `z` has `n` cells along that axis.
+
+    Returns the coordinates unchanged as float32: either `n` cell centres or
+    `n + 1` cell edges, each sorted ascending or descending. Core turns them
+    into canonical edges; these checks only exist so the error appears at the
+    call site rather than in the browser.
+    """
+    array = _as_array(values, name)
+    if array.ndim != 1:
+        raise ValueError(
+            f"`{name}` must be one-dimensional, got shape {array.shape}. "
+            "Grids given by 2-D coordinates are not supported yet."
+        )
+    if array.size not in (n, n + 1):
+        raise ValueError(
+            f"`{name}` has {array.size} values, but `z` has {n} cells along {name}: "
+            f"pass {n} values (cell centres) or {n + 1} values (cell edges)."
+        )
+    with np.errstate(over="ignore"):
+        coords = np.ascontiguousarray(array, dtype=np.float32)
+    if not np.all(np.isfinite(coords)):
+        raise ValueError(f"`{name}` must be finite; it contains NaN or infinity.")
+    if coords.size == 1:
+        raise ValueError(
+            f"`{name}` has one centre, which gives no cell width to infer; "
+            "pass the 2 cell edges instead."
+        )
+    steps = np.diff(coords.astype(np.float64))
+    if not (np.all(steps >= 0) or np.all(steps <= 0)):
+        raise ValueError(
+            f"`{name}` must be sorted, either ascending or descending; "
+            "it goes up and down, which would draw overlapping cells."
+        )
+    if coords[0] == coords[-1]:
+        raise ValueError(f"`{name}` has no extent: every value is {coords[0]}.")
+    return coords
+
+
 def check_choice(value: str, choices: tuple[str, ...], name: str) -> str:
     if value not in choices:
         raise ValueError(f"unknown {name} {value!r}; available: {', '.join(choices)}.")

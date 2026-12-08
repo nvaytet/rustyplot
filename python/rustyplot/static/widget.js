@@ -197,6 +197,20 @@ async function render({ model, el }) {
                 p.vmin ?? undefined,
                 p.vmax ?? undefined
             );
+        } else if (spec.kind === "heatmap") {
+            const p = spec.props;
+            plot.set_heatmap(
+                spec.axes,
+                spec.id,
+                asFloat32(b.z),
+                p.ny,
+                p.nx,
+                asFloat32(b.x),
+                asFloat32(b.y),
+                p.cmap,
+                p.vmin ?? undefined,
+                p.vmax ?? undefined
+            );
         } else {
             throw new Error(`unknown artist kind ${JSON.stringify(spec.kind)}`);
         }

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ._artist import ImageArtist, LineArtist, ScatterArtist
+from ._artist import HeatmapArtist, ImageArtist, LineArtist, ScatterArtist
 from ._data import (
     COLORMAPS,
     ORIGINS,
@@ -11,6 +11,7 @@ from ._data import (
     to_colors,
     to_extent,
     to_float32,
+    to_grid_coords,
     to_image,
     to_sizes,
 )
@@ -142,6 +143,46 @@ class Axes:
             {"z": data.tobytes()},
         )
         return ImageArtist(self._figure, artist_id, None if extent is None else resolved_extent)
+
+    def heatmap(
+        self,
+        x,
+        y,
+        z,
+        cmap: str = "viridis",
+        vmin: float | None = None,
+        vmax: float | None = None,
+    ) -> HeatmapArtist:
+        """Draw a 2-D array on a grid whose cells may differ in size.
+
+        `z` has shape `(ny, nx)`. `x` and `y` give the grid along each axis,
+        either as cell centres (`nx` and `ny` values) or as cell edges
+        (`nx + 1` and `ny + 1`), sorted ascending or descending; the cell
+        spacing is free to vary. For equally sized pixels, use
+        [`image`][rustyplot.Axes.image] instead.
+
+        Centres put cell borders halfway between neighbours, and extend the
+        outer cells by half a spacing. A single column or row needs edges.
+        Duplicate coordinates make a zero-width cell, which is not drawn.
+
+        Colouring and NaN handling are as for `image`.
+
+        >>> hm = ax.heatmap(np.logspace(0, 3, 51), np.arange(11), z)
+        >>> hm.cmap = "magma"
+        """
+        data = to_image(z)
+        ny, nx = data.shape
+        xs = to_grid_coords(x, nx, "x")
+        ys = to_grid_coords(y, ny, "y")
+        check_choice(cmap, COLORMAPS, "cmap")
+        vmin, vmax = check_clim(vmin, vmax)
+        artist_id = self._figure._add_artist(
+            self._index,
+            "heatmap",
+            {"nx": nx, "ny": ny, "cmap": cmap, "vmin": vmin, "vmax": vmax},
+            {"z": data.tobytes(), "x": xs.tobytes(), "y": ys.tobytes()},
+        )
+        return HeatmapArtist(self._figure, artist_id)
 
     def plot(self, x, y, line: dict | None = None, marker: dict | None = None, color=None) -> LineArtist:
         """Draw a polyline through `x`, `y`.

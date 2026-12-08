@@ -12,7 +12,7 @@ use rustyplot_core::{Axes2d, Backend, LineStyle, Rect, Scene, ScatterSeries, Vie
 use wgpu::util::DeviceExt;
 
 use chrome::ChromeInstance;
-use image::{ImageGpu, ImagePipeline};
+use image::{Grid, ImageGpu, ImagePipeline};
 use text::TextPipeline;
 
 #[derive(Debug)]
@@ -682,7 +682,7 @@ impl Renderer {
 
         for (axes, gpu) in scene.axes.iter().zip(self.axes_gpu.iter_mut()) {
             self.image
-                .sync(&self.device, &self.queue, &mut gpu.images, axes.images());
+                .sync(&self.device, &self.queue, &mut gpu.images, Grid::of_axes(axes));
 
             let total: usize = axes.scatters().map(ScatterSeries::len).sum();
             let mut instances: Vec<PointInstance> = Vec::with_capacity(total);

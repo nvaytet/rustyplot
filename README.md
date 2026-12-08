@@ -22,7 +22,7 @@ WebGL2). Pan and zoom are handled inside the WebAssembly module, so navigating a
 never round-trips to the kernel.
 
 > **Status: early prototype.** Scatter and line plots, axes decorations and a pan/zoom
-> toolbar. No images, `pcolormesh`, legends or colorbars yet, and no 3D.
+> toolbar. Images and rectilinear heatmaps, but no curvilinear grids, legends or colorbars yet, and no 3D.
 
 ## Installing
 
@@ -96,7 +96,21 @@ up; `origin="upper"` puts it at the top. Neither inverts the axis. The default e
 pixel centres on integers. Colormaps: viridis, gray, plasma, magma, inferno, coolwarm.
 NaN and infinite values are drawn transparent. RGB(A) data and hover readout are not implemented yet, and an image
 larger than the GPU's texture limit is rejected with a message.
-Non-uniform grids will get their own `ax.heatmap`.
+
+### Heatmaps
+
+`ax.heatmap(x, y, z)` is for cells of different sizes, like matplotlib's `pcolormesh`:
+
+```python
+hm = ax.heatmap(np.logspace(0, 3, 101), np.arange(41), z)   # z is (40, 100)
+```
+
+`x` and `y` are either cell centres (`nx` and `ny` values) or cell edges (`nx + 1` and
+`ny + 1`), sorted ascending or descending. The spacing can vary freely. With centres the cell
+borders sit halfway between neighbours; a single row or column needs edges. Colouring,
+`cmap`, `vmin`/`vmax` and NaN handling are as for `image`, and `hm.z`, `hm.x`, `hm.y` can be
+reassigned (`hm.set(z=..., x=..., y=...)` when the shape changes). Curvilinear grids (2-D
+`x` and `y`) are not supported yet.
 
 ### Mutable artist handles
 

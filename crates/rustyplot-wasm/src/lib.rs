@@ -6,7 +6,7 @@
 #![cfg(target_arch = "wasm32")]
 
 use rustyplot_core::{
-    Artist, ArtistId, Backend, Colormap, ImageSeries, Interaction, Origin, Line, LineSeries, LineStyle, Marker, MarkerStyle,
+    Artist, ArtistId, Backend, Colormap, HeatmapSeries, ImageSeries, Interaction, Origin, Line, LineSeries, LineStyle, Marker, MarkerStyle,
     Scene, ScatterSeries, View2d, Viewport,
 };
 use wasm_bindgen::prelude::*;
@@ -252,6 +252,44 @@ impl Plot {
                 vmax,
             }),
         )
+    }
+
+    /// Insert or replace the heatmap artist `id` in one axes. `z` is `ny * nx`
+    /// row-major values. `x` and `y` are cell centres (`nx`, `ny` values) or
+    /// edges (`nx + 1`, `ny + 1`), ascending or descending.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_heatmap(
+        &mut self,
+        axes: usize,
+        id: u32,
+        z: &[f32],
+        ny: usize,
+        nx: usize,
+        x: &[f32],
+        y: &[f32],
+        cmap: &str,
+        vmin: Option<f32>,
+        vmax: Option<f32>,
+    ) -> Result<(), JsError> {
+        let cmap = Colormap::from_name(cmap).ok_or_else(|| {
+            JsError::new(&format!(
+                "unknown colormap {cmap:?}; available: {}",
+                Colormap::names()
+            ))
+        })?;
+        // Edge textures have one more texel than there are cells.
+        let max = self.renderer.max_image_dimension();
+        if nx >= max || ny >= max {
+            return Err(JsError::new(&format!(
+                "a {ny} x {nx} heatmap exceeds this GPU's texture limit of {max} texels per side; \
+                 reduce it first, for example by block-averaging with z.reshape(...).mean(...)"
+            )));
+        }
+        let mut heatmap = HeatmapSeries::new(z.to_vec(), nx, ny, x, y)?;
+        heatmap.cmap = cmap;
+        heatmap.vmin = vmin;
+        heatmap.vmax = vmax;
+        self.set_artist(axes, id, Artist::Heatmap(heatmap))
     }
 
     /// Remove an artist. Unknown ids are ignored, so a removal that races

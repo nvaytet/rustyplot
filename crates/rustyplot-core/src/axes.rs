@@ -165,12 +165,11 @@ impl Axes2d {
         let (x0, x1) = x.unwrap_or((0.0, 1.0));
         let (y0, y1) = y.unwrap_or((0.0, 1.0));
 
-        // An image edge is "sticky": padding there would show a blank strip
-        // around a picture that should fill the axes. Only edges that an image
+        // A grid edge is "sticky": padding there would show a blank strip
+        // around a picture that should fill the axes. Only edges that a grid
         // defines are held; padding stays on edges set by other artists.
         let mut sticky = [false; 4];
-        for (_, img) in self.images() {
-            let ((ix0, ix1), (iy0, iy1)) = img.bounds();
+        for ((ix0, ix1), (iy0, iy1)) in self.artists.iter().filter_map(|(_, a)| a.fill_bounds()) {
             sticky[0] |= ix0 == x0;
             sticky[1] |= ix1 == x1;
             sticky[2] |= iy0 == y0;
@@ -428,5 +427,15 @@ mod tests {
         assert_eq!(axes.view.x_min, -0.5);
         assert!((axes.view.x_max - 6.1).abs() < 1e-5, "{}", axes.view.x_max);
         assert_eq!((axes.view.y_min, axes.view.y_max), (-0.5, 1.5));
+    }
+
+    #[test]
+    fn autoscale_holds_heatmap_edges() {
+        let mut axes = Axes2d::default();
+        let h = crate::HeatmapSeries::new(vec![0.0; 4], 2, 2, &[0.0, 1.0, 10.0], &[5.0, 6.0, 7.0]).unwrap();
+        axes.push(h);
+        axes.autoscale(0.05);
+        assert_eq!((axes.view.x_min, axes.view.x_max), (0.0, 10.0));
+        assert_eq!((axes.view.y_min, axes.view.y_max), (5.0, 7.0));
     }
 }
