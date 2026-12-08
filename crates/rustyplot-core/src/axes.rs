@@ -29,7 +29,7 @@ const FIGURE_PADDING: f32 = 8.0;
 /// Tick labels reserve at least this many characters of width, so the plot
 /// area does not shift sideways as zooming changes the label format (`0.0001`
 /// versus `2e-5`) or length. Labels longer than this still grow the margin.
-const MIN_TICK_LABEL_CHARS: usize = 6;
+const MIN_TICK_LABEL_CHARS: usize = 8;
 
 fn min_label_width() -> f32 {
     MIN_TICK_LABEL_CHARS as f32 * TICK_FONT_SIZE * CHAR_WIDTH_FACTOR
@@ -302,7 +302,12 @@ mod tests {
             axes.layout(cell);
             axes.rect
         };
-        // Plain ("0.0002"), scientific ("2e-5") and short ("2") labels.
+        // Plain, scientific, short and negative labels ("-0.0002", "-1.5e-6").
+        let n = rect_for(-0.0006, 0.0006);
+        let m = rect_for(-0.000006, 0.000006);
+        assert_eq!((n.x, n.width), (m.x, m.width));
+        let a = rect_for(-0.0006, 0.0);
+        assert_eq!((a.x, a.width), (n.x, n.width));
         let a = rect_for(0.0, 0.0006);
         let b = rect_for(0.0, 0.00006);
         let c = rect_for(0.0, 6.0);
