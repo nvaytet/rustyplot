@@ -107,6 +107,8 @@ impl AxisEdges {
 /// neighbouring cells meet exactly.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Corners {
+    rows: usize,
+    cols: usize,
     x: Vec<f32>,
     y: Vec<f32>,
 }
@@ -166,7 +168,7 @@ impl Corners {
         if !x.iter().chain(&y).all(|v| v.is_finite()) {
             return bad("`x` and `y` are too large: the cell corners inferred from them overflow float32".into());
         }
-        Ok(Self { x, y })
+        Ok(Self { rows: ny + 1, cols: nx + 1, x, y })
     }
 
     pub fn x(&self) -> &[f32] {
@@ -297,8 +299,9 @@ impl HeatmapSeries {
         let fits = match &self.coords {
             Coords::Rectilinear { x, y } => x.edges.len() == self.nx + 1 && y.edges.len() == self.ny + 1,
             Coords::Curvilinear(c) => {
-                let n = (self.nx + 1).checked_mul(self.ny + 1);
-                n == Some(c.x.len()) && n == Some(c.y.len())
+                (c.rows, c.cols) == (self.ny + 1, self.nx + 1)
+                    && c.x.len() == c.rows * c.cols
+                    && c.y.len() == c.x.len()
             }
         };
         if !fits {
@@ -467,5 +470,15 @@ mod tests {
         assert_eq!(h.path(), "curvilinear");
         assert_eq!(HeatmapSeries::new(vec![0.0], 1, 1, &[0.0, 1.0], &[0.0, 1.0]).unwrap().path(), "rectilinear");
         assert!(HeatmapSeries::curvilinear(vec![0.0], 2, 1, &x, &y, (2, 3)).is_err());
+    }
+
+    #[test]
+    fn validation_rejects_corners_of_the_wrong_shape_with_the_right_count() {
+        let x = [0.0, 1.0, 2.0, 1.0, 2.0, 3.0];
+        let y = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        // (2, 3) corners fit a 2x1 grid of cells; (3, 2) corners hold as many values.
+        let mut h = HeatmapSeries::curvilinear(vec![0.0, 1.0], 2, 1, &x, &y, (2, 3)).unwrap();
+        h.coords = Coords::Curvilinear(Corners::from_coords(&x, &y, (3, 2), 1, 2).unwrap());
+        assert!(h.validate().is_err());
     }
 }

@@ -412,18 +412,21 @@ class HeatmapArtist(ScalarFieldArtist):
             ny, nx = old["ny"], old["nx"]
         # The coordinates the heatmap will have, checked together against the
         # shape `z` will have.
-        xs, ys, shape = to_heatmap_coords(
-            self._coord("x") if x is unset else x,
-            self._coord("y") if y is unset else y,
-            nx,
-            ny,
-        )
+        buffers = {}
+        shape = old["coord_shape"]
+        if x is not unset or y is not unset or (ny, nx) != (old["ny"], old["nx"]):
+            xs, ys, shape = to_heatmap_coords(
+                self._coord("x") if x is unset else x,
+                self._coord("y") if y is unset else y,
+                nx,
+                ny,
+            )
+            buffers = {"x": xs.tobytes(), "y": ys.tobytes()}
         new_cmap = old["cmap"] if cmap is unset else check_choice(cmap, COLORMAPS, "cmap")
         new_vmin, new_vmax = check_clim(
             old["vmin"] if vmin is unset else vmin,
             old["vmax"] if vmax is unset else vmax,
         )
-        buffers = {"x": xs.tobytes(), "y": ys.tobytes()}
         if z is not unset:
             buffers["z"] = data.tobytes()
         self._figure._update_artist(

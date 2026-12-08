@@ -670,3 +670,15 @@ def test_heatmap_switches_between_grid_kinds_in_place():
         hm.z = np.zeros((4, 4))
     hm.set(x=[0, 1, 2], y=[0, 1], cmap="magma")
     assert hm.path == "rectilinear"
+
+
+def test_style_only_heatmap_updates_leave_the_coordinate_buffers_alone():
+    fig, ax = rp.subplots()
+    x, y = polar(5, 4)
+    hm = ax.heatmap(x, y, np.zeros((4, 3)))
+    before = artists(fig)[0]["buffers"]
+    hm.set(cmap="magma", vmin=0, vmax=2)
+    after = artists(fig)[0]
+    assert after["buffers"]["x"] is before["x"] and after["props"]["coord_shape"] == [5, 4]
+    hm.z = np.ones((4, 3))
+    assert artists(fig)[0]["buffers"]["x"] is before["x"]
