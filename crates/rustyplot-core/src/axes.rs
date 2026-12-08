@@ -388,6 +388,14 @@ impl Axes2d {
                 }
             };
             cursors[slot] = next;
+            // Whole pixels: the gradient is drawn in a scissored viewport, and a
+            // fractional edge leaves a blank pixel row or column inside the bar.
+            let strip = {
+                let (x0, y0) = (strip.x.round(), strip.y.round());
+                let x1 = (strip.x + strip.width).round().max(x0 + 1.0);
+                let y1 = (strip.y + strip.height).round().max(y0 + 1.0);
+                Rect::new(x0, y0, x1 - x0, y1 - y0)
+            };
 
             let (lo, hi) = c.clim;
             let ticks = decor
@@ -645,10 +653,11 @@ mod tests {
         assert!(axes.rect.width < plain.rect.width);
         assert_eq!((axes.rect.x, axes.rect.y, axes.rect.height), (plain.rect.x, plain.rect.y, plain.rect.height));
         // Flush with the plot's top and bottom, one pad to the right of it.
-        assert_eq!(bar.strip.height, axes.rect.height);
-        assert_eq!(bar.strip.y, axes.rect.y);
-        assert_eq!(bar.strip.x, axes.rect.x + axes.rect.width + 8.0);
+        assert!((bar.strip.height - axes.rect.height).abs() <= 1.0);
+        assert!((bar.strip.y - axes.rect.y).abs() <= 1.0);
+        assert!((bar.strip.x - (axes.rect.x + axes.rect.width + 8.0)).abs() <= 1.0);
         assert_eq!(bar.strip.width, 14.0);
+        assert_eq!((bar.strip.x.fract(), bar.strip.y.fract(), bar.strip.height.fract()), (0.0, 0.0, 0.0));
         // Room is left to its right for tick labels and the figure padding.
         assert!(bar.strip.x + bar.strip.width + TICK_LENGTH + TICK_LABEL_GAP + FIGURE_PADDING <= 600.0);
     }
@@ -657,16 +666,16 @@ mod tests {
     fn a_fractional_width_is_a_fraction_of_the_plot_rect_it_leaves() {
         let axes = with_bar(Side::Right, |b| b.thickness = Size::Fraction(0.1));
         let bar = &axes.bars[0];
-        assert!((bar.strip.width - 0.1 * axes.rect.width).abs() < 0.01, "{} {}", bar.strip.width, axes.rect.width);
+        assert!((bar.strip.width - 0.1 * axes.rect.width).abs() <= 1.0, "{} {}", bar.strip.width, axes.rect.width);
         let axes = with_bar(Side::Bottom, |b| {
             b.thickness = Size::Fraction(0.05);
             b.length = Size::Fraction(0.5);
         });
         let bar = &axes.bars[0];
-        assert!((bar.strip.height - 0.05 * axes.rect.height).abs() < 0.01);
+        assert!((bar.strip.height - 0.05 * axes.rect.height).abs() <= 1.0);
         // Centred along the plot, half as long.
-        assert!((bar.strip.width - axes.rect.width / 2.0).abs() < 1e-3);
-        assert!((bar.strip.x + bar.strip.width / 2.0 - (axes.rect.x + axes.rect.width / 2.0)).abs() < 1e-3);
+        assert!((bar.strip.width - axes.rect.width / 2.0).abs() <= 1.0);
+        assert!((bar.strip.x + bar.strip.width / 2.0 - (axes.rect.x + axes.rect.width / 2.0)).abs() <= 1.0);
     }
 
     #[test]
