@@ -4,7 +4,7 @@
 //! this and a heatmap just adds two edge textures.
 
 use bytemuck::{Pod, Zeroable};
-use rustyplot_core::{Artist, ArtistId, Axes2d, HeatmapSeries, ImageSeries, Origin};
+use rustyplot_core::{Artist, ArtistId, Axes2d, Coords, HeatmapSeries, ImageSeries, Origin};
 use wgpu::util::DeviceExt;
 
 /// Rows of 256 sRGBA bytes, in the order of `Colormap::ALL`. Regenerate with
@@ -21,7 +21,7 @@ struct ImageParams {
     cmap: u32,
     flip_x: u32,
     flip_y: u32,
-    /// `MODE_AFFINE` or `MODE_EDGES`.
+    /// `MODE_AFFINE`, `MODE_EDGES` or `MODE_CORNERS`.
     mode: u32,
     pre: f32,
     _pad: [u32; 3],
@@ -29,6 +29,7 @@ struct ImageParams {
 
 const MODE_AFFINE: u32 = 0;
 const MODE_EDGES: u32 = 1;
+const MODE_CORNERS: u32 = 2;
 
 /// What the renderer needs from either kind of grid artist, borrowed.
 pub(crate) struct Grid<'a> {
@@ -39,8 +40,28 @@ pub(crate) struct Grid<'a> {
     clim: (f32, f32),
     cmap: u32,
     flip: (bool, bool),
-    /// Ascending x and y cell edges; `None` for a uniform grid.
-    edges: Option<(&'a [f32], &'a [f32])>,
+    coords: GridCoords<'a>,
+}
+
+/// How a grid says where its cells are.
+#[derive(Clone, Copy)]
+enum GridCoords<'a> {
+    /// Equal cells across the extent.
+    Uniform,
+    /// Ascending x and y cell edges.
+    Edges(&'a [f32], &'a [f32]),
+    /// Row-major `(ny + 1) x (nx + 1)` corner positions.
+    Corners(&'a [f32], &'a [f32]),
+}
+
+impl GridCoords<'_> {
+    fn mode(&self) -> u32 {
+        match self {
+            Self::Uniform => MODE_AFFINE,
+            Self::Edges(..) => MODE_EDGES,
+            Self::Corners(..) => MODE_CORNERS,
+        }
+    }
 }
 
 impl<'a> Grid<'a> {
@@ -53,12 +74,19 @@ impl<'a> Grid<'a> {
             clim: img.clim(),
             cmap: img.cmap.index(),
             flip: (false, matches!(img.origin, Origin::Upper)),
-            edges: None,
+            coords: GridCoords::Uniform,
         }
     }
 
     fn heatmap(h: &'a HeatmapSeries) -> Self {
         let ((x0, x1), (y0, y1)) = h.bounds();
+        let (flip, coords) = match &h.coords {
+            Coords::Rectilinear { x, y } => (
+                (x.flip(), y.flip()),
+                GridCoords::Edges(x.edges(), y.edges()),
+            ),
+            Coords::Curvilinear(c) => ((false, false), GridCoords::Corners(c.x(), c.y())),
+        };
         Self {
             z: &h.z,
             nx: h.nx,
@@ -66,8 +94,8 @@ impl<'a> Grid<'a> {
             extent: [x0, x1, y0, y1],
             clim: h.clim(),
             cmap: h.cmap.index(),
-            flip: (h.x.flip(), h.y.flip()),
-            edges: Some((h.x.edges(), h.y.edges())),
+            flip,
+            coords,
         }
     }
 
@@ -80,14 +108,15 @@ impl<'a> Grid<'a> {
         })
     }
 
-    /// Largest texture side this grid needs: edge textures have one more
-    /// texel than there are cells.
+    /// Largest texture side this grid needs: edge and corner textures have
+    /// one more texel than there are cells.
     fn texture_side(&self) -> usize {
-        match self.edges {
-            Some(_) => self.nx.max(self.ny) + 1,
-            None => self.nx.max(self.ny),
+        match self.coords {
+            GridCoords::Uniform => self.nx.max(self.ny),
+            _ => self.nx.max(self.ny) + 1,
         }
     }
+
 }
 
 impl ImageParams {
@@ -107,7 +136,7 @@ impl ImageParams {
             cmap: img.cmap,
             flip_x: img.flip.0 as u32,
             flip_y: img.flip.1 as u32,
-            mode: if img.edges.is_some() { MODE_EDGES } else { MODE_AFFINE },
+            mode: img.coords.mode(),
             pre: pre as f32,
             _pad: [0; 3],
         }
@@ -126,19 +155,24 @@ pub(crate) struct ImageGpu {
     /// runs on every artist change, not only this image's.
     uploaded_z: Vec<f32>,
     uploaded_params: ImageParams,
-    /// Present for a heatmap only.
-    edges: Option<EdgesGpu>,
+    /// Present for a heatmap only: edge or corner positions, per `mode`.
+    coords: Option<CoordsGpu>,
+    mode: u32,
 }
 
-struct EdgesGpu {
+struct CoordsGpu {
     x: wgpu::Texture,
     y: wgpu::Texture,
+    /// Texture widths (row lengths) of `x` and `y`.
+    widths: (usize, usize),
     uploaded: (Vec<f32>, Vec<f32>),
 }
 
 pub(crate) struct ImagePipeline {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
+    /// Draws one quad per cell from the corner textures, for curvilinear grids.
+    mesh_pipeline: wgpu::RenderPipeline,
     lut: wgpu::TextureView,
     /// Bound in place of the edge textures by a uniform grid, which never
     /// reads them.
@@ -152,9 +186,11 @@ impl ImagePipeline {
         format: wgpu::TextureFormat,
         axes_layout: &wgpu::BindGroupLayout,
     ) -> Self {
+        // The coordinate textures (3, 4) are read in the vertex stage too, to
+        // place the corners of a curvilinear grid's cells.
         let unfilterable = |binding| wgpu::BindGroupLayoutEntry {
             binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
             ty: wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Float { filterable: false },
                 view_dimension: wgpu::TextureViewDimension::D2,
@@ -190,34 +226,39 @@ impl ImagePipeline {
             bind_group_layouts: &[Some(axes_layout), Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("image pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleStrip,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let make = |label, vs, fs, topology| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(vs),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fs),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let strip = wgpu::PrimitiveTopology::TriangleStrip;
+        let pipeline = make("image pipeline", "vs_main", "fs_main", strip);
+        let mesh_pipeline = make("mesh pipeline", "vs_mesh", "fs_mesh", strip);
 
         let rows = COLORMAPS.len() as u32 / (LUT_WIDTH * 4);
         let lut = device
@@ -262,7 +303,7 @@ impl ImagePipeline {
             })
             .create_view(&wgpu::TextureViewDescriptor::default());
 
-        Self { pipeline, layout, lut, no_edges }
+        Self { pipeline, mesh_pipeline, layout, lut, no_edges }
     }
 
     /// Bring `gpus` in line with the grid artists of one axes.
@@ -291,7 +332,7 @@ impl ImagePipeline {
                 Some(i) => old.swap_remove(i),
                 None => self.create(device, queue, id, &img),
             };
-            if gpu.size != (img.nx, img.ny) || gpu.edges.is_some() != img.edges.is_some() {
+            if gpu.size != (img.nx, img.ny) || gpu.mode != img.coords.mode() {
                 gpu = self.create(device, queue, id, &img);
             } else {
                 // Bitwise, so a NaN texel does not make an unchanged image
@@ -302,13 +343,14 @@ impl ImagePipeline {
                     gpu.uploaded_z.clear();
                     gpu.uploaded_z.extend_from_slice(img.z);
                 }
-                if let (Some(on_gpu), Some((x, y))) = (&mut gpu.edges, img.edges) {
+                if let (Some(on_gpu), Some((x, y))) = (&mut gpu.coords, coord_slices(&img)) {
+                    let (xw, yw) = on_gpu.widths;
                     if !bits_equal(&on_gpu.uploaded.0, x) {
-                        write_texels(queue, &on_gpu.x, x, x.len(), 1);
+                        write_texels(queue, &on_gpu.x, x, xw, x.len() / xw);
                         on_gpu.uploaded.0 = x.to_vec();
                     }
                     if !bits_equal(&on_gpu.uploaded.1, y) {
-                        write_texels(queue, &on_gpu.y, y, y.len(), 1);
+                        write_texels(queue, &on_gpu.y, y, yw, y.len() / yw);
                         on_gpu.uploaded.1 = y.to_vec();
                     }
                 }
@@ -331,17 +373,26 @@ impl ImagePipeline {
         img: &Grid,
     ) -> ImageGpu {
         let texture = r32_texture(device, queue, "grid values", img.z, img.nx, img.ny);
-        let edges = img.edges.map(|(x, y)| EdgesGpu {
-            x: r32_texture(device, queue, "x edges", x, x.len(), 1),
-            y: r32_texture(device, queue, "y edges", y, y.len(), 1),
-            uploaded: (x.to_vec(), y.to_vec()),
+        let coords = coord_slices(img).map(|(x, y)| {
+            // Edges are two one-row textures of their own lengths; corners are
+            // two grids of the same size.
+            let (xw, yw) = match img.coords {
+                GridCoords::Corners(..) => (img.nx + 1, img.nx + 1),
+                _ => (x.len(), y.len()),
+            };
+            CoordsGpu {
+                x: r32_texture(device, queue, "x coordinates", x, xw, x.len() / xw),
+                y: r32_texture(device, queue, "y coordinates", y, yw, y.len() / yw),
+                widths: (xw, yw),
+                uploaded: (x.to_vec(), y.to_vec()),
+            }
         });
-        let edge_view = |pick: fn(&EdgesGpu) -> &wgpu::Texture| {
-            edges
+        let coord_view = |pick: fn(&CoordsGpu) -> &wgpu::Texture| {
+            coords
                 .as_ref()
                 .map(|e| pick(e).create_view(&wgpu::TextureViewDescriptor::default()))
         };
-        let (xe_view, ye_view) = (edge_view(|e| &e.x), edge_view(|e| &e.y));
+        let (xe_view, ye_view) = (coord_view(|e| &e.x), coord_view(|e| &e.y));
         let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("image params"),
             contents: bytemuck::bytes_of(&ImageParams::new(img)),
@@ -382,7 +433,8 @@ impl ImagePipeline {
             size: (img.nx, img.ny),
             uploaded_z: img.z.to_vec(),
             uploaded_params: ImageParams::new(img),
-            edges,
+            coords,
+            mode: img.coords.mode(),
         }
     }
 
@@ -392,11 +444,23 @@ impl ImagePipeline {
         if gpus.is_empty() {
             return;
         }
-        pass.set_pipeline(&self.pipeline);
         for gpu in gpus {
             pass.set_bind_group(1, &gpu.bind_group, &[]);
-            pass.draw(0..4, 0..1);
+            if gpu.mode == MODE_CORNERS {
+                pass.set_pipeline(&self.mesh_pipeline);
+                pass.draw(0..4, 0..(gpu.size.0 * gpu.size.1) as u32);
+            } else {
+                pass.set_pipeline(&self.pipeline);
+                pass.draw(0..4, 0..1);
+            }
         }
+    }
+}
+
+fn coord_slices<'a>(grid: &Grid<'a>) -> Option<(&'a [f32], &'a [f32])> {
+    match grid.coords {
+        GridCoords::Uniform => None,
+        GridCoords::Edges(x, y) | GridCoords::Corners(x, y) => Some((x, y)),
     }
 }
 
@@ -683,5 +747,54 @@ mod tests {
         };
         let p = px[47 * 64 + 10];
         assert!(close(p, lut(Colormap::Viridis, 0)), "{p:?}");
+    }
+
+    fn draw(h: &HeatmapSeries, view: View2d) -> Option<Vec<[u8; 4]>> {
+        render(Grid::heatmap(h), view, 64, 64, wgpu::TextureFormat::Rgba8Unorm)
+    }
+
+    #[test]
+    fn curvilinear_path_matches_rectilinear_on_the_same_cells() {
+        let (xe, ye) = ([0.0, 1.0, 1.0, 3.0, 4.0], [0.0, 0.5, 2.0]);
+        let z = vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, f32::NAN];
+        let rect = HeatmapSeries::new(z.clone(), 4, 2, &xe, &ye).unwrap();
+        let (mut cx, mut cy) = (vec![], vec![]);
+        for y in ye {
+            for x in xe {
+                cx.push(x);
+                cy.push(y);
+            }
+        }
+        let curv = HeatmapSeries::curvilinear(z, 4, 2, &cx, &cy, (3, 5)).unwrap();
+        let view = View2d::new(0.0, 4.0, 0.0, 2.0);
+        let Some(a) = draw(&rect, view) else {
+            eprintln!("no GPU adapter; skipping");
+            return;
+        };
+        assert_eq!(a, draw(&curv, view).unwrap());
+        // Guard against both drawing nothing: the last cell is transparent
+        // (NaN) but the rest is not.
+        assert!(a.iter().filter(|p| **p != [255, 0, 255, 255]).count() > 64 * 40);
+    }
+
+    #[test]
+    fn curvilinear_cells_follow_their_corners() {
+        // Two cells sheared sideways: the bottom edge stays on y = 0, the top
+        // edge is shifted right by 1, so a point near the top-left of the grid
+        // lies outside the cells while one near its top-right lies inside.
+        let x = [0.0, 1.0, 2.0, 1.0, 2.0, 3.0];
+        let y = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let mut h = HeatmapSeries::curvilinear(vec![0.0, 1.0], 2, 1, &x, &y, (2, 3)).unwrap();
+        h.vmin = Some(0.0);
+        h.vmax = Some(1.0);
+        let Some(px) = draw(&h, View2d::new(0.0, 3.0, 0.0, 1.0)) else {
+            return;
+        };
+        let at = |x: f32, y: f32| px[((1.0 - y) * 64.0) as usize * 64 + (x / 3.0 * 64.0) as usize];
+        let clear = [255, 0, 255, 255];
+        assert_eq!(at(0.1, 0.9), clear);
+        assert_eq!(at(2.9, 0.1), clear);
+        assert!(close(at(0.4, 0.1), lut(Colormap::Viridis, 0)));
+        assert!(close(at(2.6, 0.9), lut(Colormap::Viridis, 255)));
     }
 }

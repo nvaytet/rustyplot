@@ -292,6 +292,44 @@ impl Plot {
         self.set_artist(axes, id, Artist::Heatmap(heatmap))
     }
 
+    /// Like `set_heatmap`, for a curvilinear grid: `x` and `y` are 2-D arrays
+    /// of `(rows, cols)`, flattened row-major, either `(ny, nx)` cell centres
+    /// or `(ny + 1, nx + 1)` cell corners.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_heatmap_mesh(
+        &mut self,
+        axes: usize,
+        id: u32,
+        z: &[f32],
+        ny: usize,
+        nx: usize,
+        x: &[f32],
+        y: &[f32],
+        rows: usize,
+        cols: usize,
+        cmap: &str,
+        vmin: Option<f32>,
+        vmax: Option<f32>,
+    ) -> Result<(), JsError> {
+        let max = self.renderer.max_image_dimension();
+        if nx >= max || ny >= max {
+            return Err(JsError::new(&format!(
+                "a {ny} x {nx} heatmap exceeds this GPU's texture limit of {max} texels per side; \
+                 reduce it first, for example by block-averaging with z.reshape(...).mean(...)"
+            )));
+        }
+        let mut heatmap = HeatmapSeries::curvilinear(z.to_vec(), nx, ny, x, y, (rows, cols))?;
+        heatmap.cmap = Colormap::from_name(cmap).ok_or_else(|| {
+            JsError::new(&format!(
+                "unknown colormap {cmap:?}; available: {}",
+                Colormap::names()
+            ))
+        })?;
+        heatmap.vmin = vmin;
+        heatmap.vmax = vmax;
+        self.set_artist(axes, id, Artist::Heatmap(heatmap))
+    }
+
     /// Remove an artist. Unknown ids are ignored, so a removal that races
     /// with a replay of the same state is harmless.
     pub fn remove_artist(&mut self, axes: usize, id: u32) -> Result<(), JsError> {

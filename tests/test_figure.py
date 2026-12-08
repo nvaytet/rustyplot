@@ -549,7 +549,15 @@ def test_heatmap_adds_an_artist_with_coordinates_as_binary_buffers():
     (spec,) = artists(fig, "heatmap")
     assert spec["buffers"]["z"] == z.astype(np.float32).tobytes()
     assert spec["buffers"]["x"] == x.astype(np.float32).tobytes()
-    assert spec["props"] == {"nx": 3, "ny": 2, "cmap": "viridis", "vmin": None, "vmax": None}
+    assert spec["props"] == {
+        "nx": 3,
+        "ny": 2,
+        "coord_shape": None,
+        "cmap": "viridis",
+        "vmin": None,
+        "vmax": None,
+    }
+    assert hm.path == "rectilinear"
     np.testing.assert_array_equal(hm.y, [0, 5, 6])
 
 
@@ -569,7 +577,7 @@ def test_heatmap_accepts_centres_and_descending_coordinates():
         ([0, 2, 1], [0, 1], "sorted"),
         ([0, np.nan, 1], [0, 1], "finite"),
         ([1, 1, 1], [0, 1], "no extent"),
-        ([0, 1, 2], np.zeros((2, 2)), "one-dimensional"),
+        ([0, 1, 2], np.zeros((2, 2)), "1-D.*2-D"),
     ],
 )
 def test_heatmap_rejects_bad_coordinates_with_advice(x, y, match):
@@ -609,3 +617,56 @@ def test_heatmap_rejects_centres_whose_inferred_edges_overflow_float32():
         hm.set(x=[2e38, 3e38], cmap="magma")
     assert artists(fig)[0] is before
     assert hm.cmap == "viridis"
+
+
+def polar(ny, nx):
+    r, theta = np.meshgrid(np.linspace(1, 2, nx), np.linspace(0, np.pi, ny))
+    return r * np.cos(theta), r * np.sin(theta)
+
+
+def test_heatmap_with_2d_coordinates_is_curvilinear():
+    x, y = polar(5, 4)  # corners of a (4, 3) grid
+    fig, ax = rp.subplots()
+    hm = ax.heatmap(x, y, np.zeros((4, 3)))
+    (spec,) = artists(fig, "heatmap")
+    assert spec["props"]["coord_shape"] == [5, 4]
+    assert spec["buffers"]["x"] == x.astype(np.float32).tobytes()
+    assert hm.path == "curvilinear"
+    assert hm.x.shape == (5, 4)
+    # Centres of the same grid are accepted too.
+    cx, cy = polar(4, 3)
+    assert ax.heatmap(cx, cy, np.zeros((4, 3))).y.shape == (4, 3)
+
+
+@pytest.mark.parametrize(
+    "zshape, x, y, match",
+    [
+        ((3, 3), np.zeros((5, 5)), np.zeros((5, 5)), r"\(3, 3\).*\(4, 4\)"),
+        ((3, 3), np.zeros((3, 3)), np.zeros((3, 4)), "same shape"),
+        ((3, 3), np.zeros((3, 3)), np.zeros(3), "1-D.*2-D"),
+        ((3, 3), np.full((3, 3), np.nan), np.zeros((3, 3)), "NaN.*`z`"),
+        ((1, 1), np.zeros((1, 1)), np.zeros((1, 1)), r"\(2, 2\)"),
+        ((2, 2), np.array([[-3e38, 0], [3e38, -3e38]]), np.zeros((2, 2)), "overflow"),
+    ],
+)
+def test_curvilinear_heatmap_rejects_bad_coordinates_with_advice(zshape, x, y, match):
+    _, ax = rp.subplots()
+    with pytest.raises(ValueError, match=match):
+        ax.heatmap(x, y, np.zeros(zshape))
+
+
+def test_heatmap_switches_between_grid_kinds_in_place():
+    fig, ax = rp.subplots()
+    hm = ax.heatmap([0, 1, 2, 3], [0, 1, 2], np.zeros((2, 3)))
+    before = artists(fig)[0]
+    with pytest.raises(ValueError, match="1-D.*2-D"):
+        hm.x = np.zeros((3, 4))
+    assert artists(fig)[0] is before
+    x, y = polar(3, 4)
+    hm.set(x=x, y=y)
+    assert hm.path == "curvilinear" and hm.x.shape == (3, 4)
+    # A reshaped z needs coordinates of the new shape.
+    with pytest.raises(ValueError, match="shape"):
+        hm.z = np.zeros((4, 4))
+    hm.set(x=[0, 1, 2], y=[0, 1], cmap="magma")
+    assert hm.path == "rectilinear"

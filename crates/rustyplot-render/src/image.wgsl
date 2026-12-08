@@ -25,7 +25,8 @@ struct Params {
     // 1 when index 0 along that axis is at the high end of the extent
     flip_x: u32,
     flip_y: u32,
-    // 0: uniform cells across the extent; 1: search the edge textures
+    // 0: uniform cells across the extent; 1: search the edge textures;
+    // 2: cells drawn separately from the corner textures (see vs_mesh)
     mode: u32,
     // v is multiplied by this first, to keep the scale normal for huge ranges
     pre: f32,
@@ -35,7 +36,8 @@ struct Params {
 @group(1) @binding(0) var<uniform> p: Params;
 @group(1) @binding(1) var z_tex: texture_2d<f32>;
 @group(1) @binding(2) var lut_tex: texture_2d<f32>;
-// Ascending cell edges as one-row textures; size.x + 1 and size.y + 1 texels.
+// Mode 1: ascending cell edges as one-row textures, size.x + 1 and size.y + 1
+// texels. Mode 2: x and y of every cell corner, (size.x + 1) x (size.y + 1).
 @group(1) @binding(3) var x_edges: texture_2d<f32>;
 @group(1) @binding(4) var y_edges: texture_2d<f32>;
 
@@ -119,15 +121,43 @@ fn locate(in: VsOut) -> vec2<u32> {
     return cell;
 }
 
-@fragment
-fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let v = textureLoad(z_tex, locate(in), 0).r;
-    // NaN and infinity are transparent. Tested on the bits, since WGSL gives
-    // no guarantee that a float comparison against NaN survives optimisation.
+// The shared tail: map a value through the colormap. NaN and infinity are
+// transparent, tested on the bits since WGSL gives no guarantee that a float
+// comparison against NaN survives optimisation.
+fn shade(v: f32) -> vec4<f32> {
     if (bitcast<u32>(v) & 0x7f800000u) == 0x7f800000u {
         discard;
     }
     let t = clamp(v * p.pre * p.clim.x + p.clim.y, 0.0, 1.0);
     let idx = u32(t * 255.0 + 0.5);
     return textureLoad(lut_tex, vec2<u32>(idx, p.cmap), 0);
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    return shade(textureLoad(z_tex, locate(in), 0).r);
+}
+
+// Curvilinear grids: one instance per cell, four corners each. Neighbouring
+// cells read the same corner texels, so their shared edges rasterise
+// without gaps.
+struct MeshOut {
+    @builtin(position) clip_position: vec4<f32>,
+    @location(0) @interpolate(flat) cell: vec2<u32>,
+};
+
+@vertex
+fn vs_mesh(@builtin(vertex_index) vertex_index: u32, @builtin(instance_index) instance: u32) -> MeshOut {
+    let cell = vec2<u32>(instance % p.size.x, instance / p.size.x);
+    let corner = cell + vec2<u32>(vertex_index & 1u, vertex_index >> 1u);
+    let world = vec2<f32>(textureLoad(x_edges, corner, 0).r, textureLoad(y_edges, corner, 0).r);
+    var out: MeshOut;
+    out.clip_position = vec4<f32>(world * u.scale + u.offset, 0.0, 1.0);
+    out.cell = cell;
+    return out;
+}
+
+@fragment
+fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
+    return shade(textureLoad(z_tex, in.cell, 0).r);
 }

@@ -15,7 +15,7 @@ pub mod view;
 
 pub use artist::{Artist, ArtistId};
 pub use axes::Axes2d;
-pub use heatmap::HeatmapSeries;
+pub use heatmap::{AxisEdges, Coords, Corners, HeatmapSeries};
 pub use image::{Colormap, ImageSeries, Origin};
 pub use interaction::{Interaction, InteractionMode, PickHit};
 pub use scene::{Line, LineSeries, LineStyle, Marker, MarkerStyle, Scene, ScatterSeries, SeriesError};

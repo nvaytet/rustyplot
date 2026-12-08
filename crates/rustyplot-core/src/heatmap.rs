@@ -1,8 +1,11 @@
-//! A scalar field on a rectilinear grid: the `ax.heatmap` artist.
+//! A scalar field on a non-uniform grid: the `ax.heatmap` artist.
 //!
-//! Cell edges may be spaced arbitrarily. Whatever the caller passes (edges or
-//! centres, ascending or descending) is normalised here into ascending edges
-//! plus a flip flag per axis, so the renderer only ever sees one form.
+//! Two kinds of grid share the artist. On a rectilinear grid the cell edges
+//! may be spaced arbitrarily along each axis; whatever the caller passes
+//! (edges or centres, ascending or descending) is normalised here into
+//! ascending edges plus a flip flag per axis. On a curvilinear grid every
+//! corner has its own position. The renderer only ever sees the normalised
+//! forms.
 
 use crate::image::{Colormap, check_clim, resolve_clim};
 use crate::scene::SeriesError;
@@ -99,18 +102,137 @@ impl AxisEdges {
     }
 }
 
-/// Scalar data on a rectilinear grid, drawn as one quad whose fragment shader
-/// searches the edges for each pixel's cell.
+/// Cell corners of a curvilinear grid, row-major with `ny + 1` rows of
+/// `nx + 1`. Corner `(j, i)` is shared by the (up to four) cells around it, so
+/// neighbouring cells meet exactly.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Corners {
+    x: Vec<f32>,
+    y: Vec<f32>,
+}
+
+impl Corners {
+    /// Build corners for an `ny x nx` grid of cells from 2-D coordinate
+    /// arrays of the given `(rows, cols)` shape, flattened row-major.
+    ///
+    /// The shape is `(ny + 1, nx + 1)` for cell corners, or `(ny, nx)` for
+    /// cell centres. Centres give interior corners at the average of the four
+    /// surrounding centres, and extrapolate half a cell outwards at the
+    /// border, as matplotlib's `shading="nearest"` does; that needs at least
+    /// two cells along each axis.
+    pub fn from_coords(
+        x: &[f32],
+        y: &[f32],
+        shape: (usize, usize),
+        nx: usize,
+        ny: usize,
+    ) -> Result<Self, SeriesError> {
+        let bad = |msg: String| Err(SeriesError::InvalidHeatmap(msg));
+        let (rows, cols) = shape;
+        if rows.checked_mul(cols) != Some(x.len()) || x.len() != y.len() {
+            return bad(format!(
+                "`x` and `y` must be 2-D arrays of the same shape; got {} and {} values for shape ({rows}, {cols})",
+                x.len(),
+                y.len()
+            ));
+        }
+        let is_corners = (rows, cols) == (ny + 1, nx + 1);
+        if !is_corners && (rows, cols) != (ny, nx) {
+            return bad(format!(
+                "`x` and `y` have shape ({rows}, {cols}), but `z` has shape ({ny}, {nx}): pass shape \
+                 ({ny}, {nx}) (cell centres) or ({}, {}) (cell corners)",
+                ny + 1,
+                nx + 1
+            ));
+        }
+        if !x.iter().chain(y).all(|v| v.is_finite()) {
+            return bad("`x` and `y` must be finite; they contain NaN or infinity. \
+                 To leave cells out, set their `z` to NaN"
+                .into());
+        }
+        if !is_corners && (nx < 2 || ny < 2) {
+            return bad(format!(
+                "`x` and `y` are cell centres of a ({ny}, {nx}) grid, which has no spacing to infer \
+                 along an axis with a single cell; pass the ({}, {}) cell corners instead",
+                ny + 1,
+                nx + 1
+            ));
+        }
+        let (x, y) = if is_corners {
+            (x.to_vec(), y.to_vec())
+        } else {
+            (centres_to_corners(x, ny, nx), centres_to_corners(y, ny, nx))
+        };
+        if !x.iter().chain(&y).all(|v| v.is_finite()) {
+            return bad("`x` and `y` are too large: the cell corners inferred from them overflow float32".into());
+        }
+        Ok(Self { x, y })
+    }
+
+    pub fn x(&self) -> &[f32] {
+        &self.x
+    }
+
+    pub fn y(&self) -> &[f32] {
+        &self.y
+    }
+
+    fn range(v: &[f32]) -> (f32, f32) {
+        v.iter()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &v| (lo.min(v), hi.max(v)))
+    }
+}
+
+/// `n + 1` boundaries along a line of `n` centres: midpoints inside and a
+/// half spacing extrapolated at each end.
+fn boundaries(c: &[f64]) -> Vec<f64> {
+    let n = c.len();
+    let mut e = Vec::with_capacity(n + 1);
+    e.push(c[0] - (c[1] - c[0]) / 2.0);
+    e.extend(c.windows(2).map(|w| (w[0] + w[1]) / 2.0));
+    e.push(c[n - 1] + (c[n - 1] - c[n - 2]) / 2.0);
+    e
+}
+
+/// `(ny, nx)` centres to `(ny + 1, nx + 1)` corners: boundaries along each
+/// row, then along each column of the result. Needs `nx, ny >= 2`.
+fn centres_to_corners(c: &[f32], ny: usize, nx: usize) -> Vec<f32> {
+    let mut wide = Vec::with_capacity(ny * (nx + 1));
+    for row in c.chunks_exact(nx) {
+        let row: Vec<f64> = row.iter().map(|&v| v as f64).collect();
+        wide.extend(boundaries(&row));
+    }
+    let mut out = vec![0.0f32; (ny + 1) * (nx + 1)];
+    for i in 0..=nx {
+        let col: Vec<f64> = (0..ny).map(|j| wide[j * (nx + 1) + i]).collect();
+        for (j, v) in boundaries(&col).into_iter().enumerate() {
+            out[j * (nx + 1) + i] = v as f32;
+        }
+    }
+    out
+}
+
+/// Where a heatmap's cells are.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Coords {
+    /// Independent edges along each axis.
+    Rectilinear { x: AxisEdges, y: AxisEdges },
+    /// A position for every corner.
+    Curvilinear(Corners),
+}
+
+/// Scalar data on a non-uniform grid. A rectilinear grid is drawn as one quad
+/// whose fragment shader searches the edges for each pixel's cell; a
+/// curvilinear one as one quad per cell.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HeatmapSeries {
     /// Row-major values, `ny` rows of `nx`; row `j`, column `i` is the cell
-    /// between `y` edges `j, j+1` and `x` edges `i, i+1` of the *caller's*
+    /// between corner rows `j, j+1` and columns `i, i+1` of the *caller's*
     /// coordinates.
     pub z: Vec<f32>,
     pub nx: usize,
     pub ny: usize,
-    pub x: AxisEdges,
-    pub y: AxisEdges,
+    pub coords: Coords,
     pub cmap: Colormap,
     /// Colour limits; `None` takes the finite min or max of `z`.
     pub vmin: Option<f32>,
@@ -118,21 +240,42 @@ pub struct HeatmapSeries {
 }
 
 impl HeatmapSeries {
-    /// Build from `z` and the caller's coordinates, which are centres or edges
-    /// per [`AxisEdges::from_coords`].
-    pub fn new(z: Vec<f32>, nx: usize, ny: usize, x: &[f32], y: &[f32]) -> Result<Self, SeriesError> {
+    fn with_coords(z: Vec<f32>, nx: usize, ny: usize, coords: Coords) -> Result<Self, SeriesError> {
         let series = Self {
-            x: AxisEdges::from_coords(x, nx, "x")?,
-            y: AxisEdges::from_coords(y, ny, "y")?,
             z,
             nx,
             ny,
+            coords,
             cmap: Colormap::Viridis,
             vmin: None,
             vmax: None,
         };
         series.validate()?;
         Ok(series)
+    }
+
+    /// Build a rectilinear heatmap from `z` and the caller's 1-D coordinates,
+    /// which are centres or edges per [`AxisEdges::from_coords`].
+    pub fn new(z: Vec<f32>, nx: usize, ny: usize, x: &[f32], y: &[f32]) -> Result<Self, SeriesError> {
+        let coords = Coords::Rectilinear {
+            x: AxisEdges::from_coords(x, nx, "x")?,
+            y: AxisEdges::from_coords(y, ny, "y")?,
+        };
+        Self::with_coords(z, nx, ny, coords)
+    }
+
+    /// Build a curvilinear heatmap from 2-D coordinates of `shape`
+    /// `(rows, cols)`, flattened; see [`Corners::from_coords`].
+    pub fn curvilinear(
+        z: Vec<f32>,
+        nx: usize,
+        ny: usize,
+        x: &[f32],
+        y: &[f32],
+        shape: (usize, usize),
+    ) -> Result<Self, SeriesError> {
+        let coords = Coords::Curvilinear(Corners::from_coords(x, y, shape, nx, ny)?);
+        Self::with_coords(z, nx, ny, coords)
     }
 
     pub fn validate(&self) -> Result<(), SeriesError> {
@@ -151,8 +294,15 @@ impl HeatmapSeries {
                 self.nx,
             ));
         }
-        if self.x.edges.len() != self.nx + 1 || self.y.edges.len() != self.ny + 1 {
-            return bad("cell edges do not match the shape of `z`".into());
+        let fits = match &self.coords {
+            Coords::Rectilinear { x, y } => x.edges.len() == self.nx + 1 && y.edges.len() == self.ny + 1,
+            Coords::Curvilinear(c) => {
+                let n = (self.nx + 1).checked_mul(self.ny + 1);
+                n == Some(c.x.len()) && n == Some(c.y.len())
+            }
+        };
+        if !fits {
+            return bad("cell coordinates do not match the shape of `z`".into());
         }
         check_clim(self.vmin, self.vmax).or_else(bad)
     }
@@ -164,7 +314,18 @@ impl HeatmapSeries {
 
     /// `(left, right)` and `(bottom, top)` of the grid in data coordinates.
     pub fn bounds(&self) -> ((f32, f32), (f32, f32)) {
-        (self.x.range(), self.y.range())
+        match &self.coords {
+            Coords::Rectilinear { x, y } => (x.range(), y.range()),
+            Coords::Curvilinear(c) => (Corners::range(&c.x), Corners::range(&c.y)),
+        }
+    }
+
+    /// `"rectilinear"` or `"curvilinear"`: which lookup draws this heatmap.
+    pub fn path(&self) -> &'static str {
+        match self.coords {
+            Coords::Rectilinear { .. } => "rectilinear",
+            Coords::Curvilinear(_) => "curvilinear",
+        }
     }
 }
 
@@ -230,5 +391,81 @@ mod tests {
         h.vmin = Some(2.0);
         h.vmax = Some(1.0);
         assert!(h.validate().is_err());
+    }
+
+    fn corners(x: &[f32], y: &[f32], shape: (usize, usize), nx: usize, ny: usize) -> Result<Corners, String> {
+        Corners::from_coords(x, y, shape, nx, ny).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn corner_coordinates_pass_through() {
+        let x = [0.0, 1.0, 5.0, 0.0, 2.0, 6.0];
+        let y = [0.0, 0.0, 0.0, 1.0, 1.0, 2.0];
+        let c = corners(&x, &y, (2, 3), 2, 1).unwrap();
+        assert_eq!((c.x(), c.y()), (&x[..], &y[..]));
+    }
+
+    #[test]
+    fn centres_of_a_regular_grid_give_its_cell_corners() {
+        // 2 x 3 cells with centres at integers: corners at half integers.
+        let (mut x, mut y) = (vec![], vec![]);
+        for j in 0..2 {
+            for i in 0..3 {
+                x.push(i as f32);
+                y.push(j as f32);
+            }
+        }
+        let c = corners(&x, &y, (2, 3), 3, 2).unwrap();
+        assert_eq!(c.x().len(), 12);
+        for j in 0..3 {
+            for i in 0..4 {
+                assert_eq!((c.x()[j * 4 + i], c.y()[j * 4 + i]), (i as f32 - 0.5, j as f32 - 0.5));
+            }
+        }
+    }
+
+    #[test]
+    fn centres_of_a_sheared_grid_extrapolate_linearly() {
+        // x = i + j (shear), y = j: corners follow the same affine map.
+        let (mut x, mut y) = (vec![], vec![]);
+        for j in 0..3 {
+            for i in 0..3 {
+                x.push((i + j) as f32);
+                y.push(j as f32);
+            }
+        }
+        let c = corners(&x, &y, (3, 3), 3, 3).unwrap();
+        for j in 0..4 {
+            for i in 0..4 {
+                let (cx, cy) = (c.x()[j * 4 + i], c.y()[j * 4 + i]);
+                assert!((cx - ((i + j) as f32 - 1.0)).abs() < 1e-6 && (cy - (j as f32 - 0.5)).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn corner_errors_name_what_would_work() {
+        let msg = corners(&[0.0; 12], &[0.0; 12], (3, 4), 2, 1).unwrap_err();
+        assert!(msg.contains("(1, 2)") && msg.contains("(2, 3)"), "{msg}");
+        let msg = corners(&[0.0; 6], &[0.0; 4], (2, 3), 2, 1).unwrap_err();
+        assert!(msg.contains("same shape"), "{msg}");
+        let msg = corners(&[0.0, f32::NAN], &[0.0, 0.0], (1, 2), 2, 1).unwrap_err();
+        assert!(msg.contains("NaN") && msg.contains("`z`"), "{msg}");
+        // Centres of a one-row grid have no spacing to infer.
+        let msg = corners(&[0.0, 1.0], &[0.0, 0.0], (1, 2), 2, 1).unwrap_err();
+        assert!(msg.contains("(2, 3)"), "{msg}");
+        let big = f32::MAX;
+        assert!(corners(&[-big, 0.0, big, -big, 0.0, big], &[0.0; 6], (2, 3), 3, 2).is_err());
+    }
+
+    #[test]
+    fn curvilinear_series_reports_bounds_and_path() {
+        let x = [0.0, 1.0, 2.0, 1.0, 2.0, 3.0];
+        let y = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let h = HeatmapSeries::curvilinear(vec![0.0, 1.0], 2, 1, &x, &y, (2, 3)).unwrap();
+        assert_eq!(h.bounds(), ((0.0, 3.0), (0.0, 1.0)));
+        assert_eq!(h.path(), "curvilinear");
+        assert_eq!(HeatmapSeries::new(vec![0.0], 1, 1, &[0.0, 1.0], &[0.0, 1.0]).unwrap().path(), "rectilinear");
+        assert!(HeatmapSeries::curvilinear(vec![0.0], 2, 1, &x, &y, (2, 3)).is_err());
     }
 }

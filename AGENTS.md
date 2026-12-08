@@ -209,8 +209,10 @@ Two methods, mirroring matplotlib's `imshow`/`pcolormesh` split, with clearer na
 - **`ax.image(z, extent=, origin=, cmap=, vmin=, vmax=)`** — equally sized pixels on a
   uniform grid. Built. Keywords follow `imshow`, except `origin` defaults to `"lower"`
   and neither value inverts the y axis. Autoscale holds the image's edges with no margin.
-- **`ax.heatmap(...)`** — a scalar on a non-regular grid: 1D `x`/`y` edges or centres
-  (rectilinear), then 2D `X`/`Y` (curvilinear). Not built yet.
+- **`ax.heatmap(x, y, z, ...)`** — a scalar on a non-regular grid: 1D `x`/`y` edges or
+  centres (rectilinear, one quad with a binary-search `locate`), or 2D `x`/`y` corners or
+  centres (curvilinear, one instanced quad per cell). Built. Which kind is decided by the
+  dimensionality of `x`/`y`; `hm.path` reports it.
 
 An earlier plan had a single `heatmap` dispatching on argument shape. We decided against
 it: uniform and non-uniform grids differ in what the user means (a raster with an extent
@@ -240,7 +242,7 @@ fn locate(world: vec2f) -> vec2u
 | affine | O(1) | uniform grids, plain images (`image`, built) |
 | analytic (log, and similar) | O(1) | log-spaced grids |
 | binary search over edge textures | O(log n), 12 steps at 4096 | arbitrary rectilinear |
-| 2D index texture (precomputed inverse map) | O(1), resolution-approximate | curvilinear |
+| 2D index texture (precomputed inverse map) | O(1), resolution-approximate | curvilinear (not used; see below) |
 
 **Binary search is the baseline; the others are opportunistic.** The general case needs
 the edges sorted and nothing else — spacing may be large, then small, then large again.
@@ -377,10 +379,14 @@ changes, with a reducer you control — not as per-frame rendering.
   built: `image` currently rejects it with a message saying so.
 - **NaN and masked cells.** Trivial to make transparent in the shader, painful to retrofit
   into the colormap path later. The scientific target argues for designing it in now.
-- **Curvilinear: exact or approximate.** Instanced quads are exact at any zoom; a
-  precomputed index texture makes it a single quad like everything else but goes blocky
-  past its raster resolution and needs re-rasterising on a debounce. Pick on whether users
-  zoom deep into curvilinear grids.
+- ~~Curvilinear: exact or approximate.~~ Decided: instanced quads, exact at any zoom. The
+  index-texture alternative would go blocky past its raster resolution and need
+  re-rasterising on a debounce. Built as `mode = 2` of the image shader: one instance per
+  cell reads its four corners from two `(ny+1) x (nx+1)` R32Float textures and passes its
+  cell index flat to a fragment stage that shares the colormap tail. Cells are two
+  triangles, so non-convex quadrilaterals draw wrongly; coordinates must be finite (leave
+  cells out with a NaN `z`). Centres become corners as matplotlib's `shading="nearest"`
+  does, in core.
 
 ## Conventions
 

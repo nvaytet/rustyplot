@@ -22,7 +22,7 @@ WebGL2). Pan and zoom are handled inside the WebAssembly module, so navigating a
 never round-trips to the kernel.
 
 > **Status: early prototype.** Scatter and line plots, axes decorations and a pan/zoom
-> toolbar. Images and rectilinear heatmaps, but no curvilinear grids, legends or colorbars yet, and no 3D.
+> toolbar. Images and heatmaps, but no legends or colorbars yet, and no 3D.
 
 ## Installing
 
@@ -109,8 +109,19 @@ hm = ax.heatmap(np.logspace(0, 3, 101), np.arange(41), z)   # z is (40, 100)
 `ny + 1`), sorted ascending or descending. The spacing can vary freely. With centres the cell
 borders sit halfway between neighbours; a single row or column needs edges. Colouring,
 `cmap`, `vmin`/`vmax` and NaN handling are as for `image`, and `hm.z`, `hm.x`, `hm.y` can be
-reassigned (`hm.set(z=..., x=..., y=...)` when the shape changes). Curvilinear grids (2-D
-`x` and `y`) are not supported yet.
+reassigned (`hm.set(z=..., x=..., y=...)` when the shape changes).
+
+Pass 2-D `x` and `y` of one shape for a curvilinear grid, such as polar coordinates:
+
+```python
+r, theta = np.meshgrid(np.linspace(1, 2, 21), np.linspace(0, np.pi, 41))
+ax.heatmap(r * np.cos(theta), r * np.sin(theta), z)   # z is (40, 20)
+```
+
+The shape is `(ny + 1, nx + 1)` for cell corners or `(ny, nx)` for centres. Each cell is drawn
+as a quadrilateral between its four corners, so cells should be convex, and coordinates must
+be finite; set a cell's `z` to NaN to leave it out. `hm.path` tells you which kind of grid
+you got.
 
 ### Mutable artist handles
 

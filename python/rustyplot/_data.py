@@ -86,10 +86,7 @@ def to_grid_coords(values, n: int, name: str) -> np.ndarray:
     """
     array = _as_array(values, name)
     if array.ndim != 1:
-        raise ValueError(
-            f"`{name}` must be one-dimensional, got shape {array.shape}. "
-            "Grids given by 2-D coordinates are not supported yet."
-        )
+        raise ValueError(f"`{name}` must be one-dimensional, got shape {array.shape}.")
     if array.size not in (n, n + 1):
         raise ValueError(
             f"`{name}` has {array.size} values, but `z` has {n} cells along {name}: "
@@ -125,6 +122,64 @@ def to_grid_coords(values, n: int, name: str) -> np.ndarray:
                 "overflow float32. Pass cell edges instead, or smaller values."
             )
     return coords
+
+
+def _boundaries(c: np.ndarray, axis: int) -> np.ndarray:
+    """`n + 1` boundaries along `axis` of `n` centres, as `Corners` does in core."""
+    c = np.moveaxis(c, axis, 0)
+    inner = (c[:-1] + c[1:]) / 2
+    out = np.concatenate([(c[0] - (c[1] - c[0]) / 2)[None], inner, (c[-1] + (c[-1] - c[-2]) / 2)[None]])
+    return np.moveaxis(out, 0, axis)
+
+
+def to_heatmap_coords(x, y, nx: int, ny: int) -> tuple[np.ndarray, np.ndarray, tuple[int, int] | None]:
+    """Validate the coordinates of a heatmap whose `z` has shape `(ny, nx)`.
+
+    Both 1-D is a rectilinear grid (see `to_grid_coords`); both 2-D is a
+    curvilinear one. Returns float32 arrays, flat for 2-D, and the 2-D shape
+    or `None`. As elsewhere, the checks mirror core's so errors surface at the
+    call site.
+    """
+    xa, ya = _as_array(x, "x"), _as_array(y, "y")
+    if xa.ndim != ya.ndim or xa.ndim not in (1, 2):
+        raise ValueError(
+            f"`x` and `y` must both be 1-D (a rectilinear grid) or both 2-D (a curvilinear "
+            f"grid), got shapes {xa.shape} and {ya.shape}."
+        )
+    if xa.ndim == 1:
+        return to_grid_coords(xa, nx, "x"), to_grid_coords(ya, ny, "y"), None
+    if xa.shape != ya.shape:
+        raise ValueError(f"`x` and `y` must have the same shape, got {xa.shape} and {ya.shape}.")
+    if xa.shape not in ((ny, nx), (ny + 1, nx + 1)):
+        raise ValueError(
+            f"`x` and `y` have shape {xa.shape}, but `z` has shape ({ny}, {nx}): pass shape "
+            f"({ny}, {nx}) (cell centres) or ({ny + 1}, {nx + 1}) (cell corners)."
+        )
+    with np.errstate(over="ignore"):
+        xs = np.ascontiguousarray(xa, dtype=np.float32)
+        ys = np.ascontiguousarray(ya, dtype=np.float32)
+    if not (np.all(np.isfinite(xs)) and np.all(np.isfinite(ys))):
+        raise ValueError(
+            "`x` and `y` must be finite; they contain NaN or infinity. "
+            "To leave cells out, set their `z` to NaN."
+        )
+    if xs.shape == (ny, nx):
+        if nx < 2 or ny < 2:
+            raise ValueError(
+                f"`x` and `y` are cell centres of a ({ny}, {nx}) grid, which has no spacing to "
+                f"infer along an axis with a single cell; pass the ({ny + 1}, {nx + 1}) cell "
+                "corners instead."
+            )
+        for a in (xs, ys):
+            c = a.astype(np.float64)
+            with np.errstate(over="ignore"):
+                corners = _boundaries(_boundaries(c, 1), 0).astype(np.float32)
+            if not np.all(np.isfinite(corners)):
+                raise ValueError(
+                    "`x` and `y` are too large: the cell corners inferred from them overflow "
+                    "float32. Pass cell corners instead, or smaller values."
+                )
+    return xs.reshape(-1), ys.reshape(-1), xs.shape
 
 
 def check_choice(value: str, choices: tuple[str, ...], name: str) -> str:

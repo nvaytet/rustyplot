@@ -11,7 +11,7 @@ from ._data import (
     to_colors,
     to_extent,
     to_float32,
-    to_grid_coords,
+    to_heatmap_coords,
     to_image,
     to_sizes,
 )
@@ -153,33 +153,47 @@ class Axes:
         vmin: float | None = None,
         vmax: float | None = None,
     ) -> HeatmapArtist:
-        """Draw a 2-D array on a grid whose cells may differ in size.
+        """Draw a 2-D array on a grid whose cells may differ in size or shape.
 
-        `z` has shape `(ny, nx)`. `x` and `y` give the grid along each axis,
-        either as cell centres (`nx` and `ny` values) or as cell edges
-        (`nx + 1` and `ny + 1`), sorted ascending or descending; the cell
-        spacing is free to vary. For equally sized pixels, use
-        [`image`][rustyplot.Axes.image] instead.
+        `z` has shape `(ny, nx)`. With 1-D `x` and `y` the grid is
+        rectilinear: each gives the grid along its axis, either as cell
+        centres (`nx` and `ny` values) or as cell edges (`nx + 1` and
+        `ny + 1`), sorted ascending or descending, with free spacing. With 2-D
+        `x` and `y` of one shape the grid is curvilinear, like polar or
+        instrument geometry: every cell corner has its own position, given as
+        `(ny + 1, nx + 1)` corners or `(ny, nx)` centres. Cells are drawn as
+        quadrilaterals between their corners, so they should be convex. For
+        equally sized pixels, use [`image`][rustyplot.Axes.image] instead.
 
         Centres put cell borders halfway between neighbours, and extend the
-        outer cells by half a spacing. A single column or row needs edges.
-        Duplicate coordinates make a zero-width cell, which is not drawn.
+        outer cells by half a spacing. A single column or row needs edges (or
+        corners). Duplicate 1-D coordinates make a zero-width cell, which is
+        not drawn. To leave a cell out of a curvilinear grid, set its `z` to
+        NaN.
 
         Colouring and NaN handling are as for `image`.
 
         >>> hm = ax.heatmap(np.logspace(0, 3, 51), np.arange(11), z)
         >>> hm.cmap = "magma"
+        >>> r, theta = np.meshgrid(np.linspace(1, 2, 21), np.linspace(0, np.pi, 41))
+        >>> ax.heatmap(r * np.cos(theta), r * np.sin(theta), z)  # (40, 20) cells
         """
         data = to_image(z)
         ny, nx = data.shape
-        xs = to_grid_coords(x, nx, "x")
-        ys = to_grid_coords(y, ny, "y")
+        xs, ys, coord_shape = to_heatmap_coords(x, y, nx, ny)
         check_choice(cmap, COLORMAPS, "cmap")
         vmin, vmax = check_clim(vmin, vmax)
         artist_id = self._figure._add_artist(
             self._index,
             "heatmap",
-            {"nx": nx, "ny": ny, "cmap": cmap, "vmin": vmin, "vmax": vmax},
+            {
+                "nx": nx,
+                "ny": ny,
+                "coord_shape": None if coord_shape is None else list(coord_shape),
+                "cmap": cmap,
+                "vmin": vmin,
+                "vmax": vmax,
+            },
             {"z": data.tobytes(), "x": xs.tobytes(), "y": ys.tobytes()},
         )
         return HeatmapArtist(self._figure, artist_id)

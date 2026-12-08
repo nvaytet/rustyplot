@@ -24,7 +24,7 @@ from ._data import (
     to_colors,
     to_extent,
     to_float32,
-    to_grid_coords,
+    to_heatmap_coords,
     to_image,
     to_sizes,
     to_xy,
@@ -350,15 +350,27 @@ class ImageArtist(ScalarFieldArtist):
 
 
 class HeatmapArtist(ScalarFieldArtist):
-    """A scalar field on a rectilinear grid, returned by [`Axes.heatmap`][rustyplot.Axes.heatmap].
+    """A scalar field on a non-uniform grid, returned by [`Axes.heatmap`][rustyplot.Axes.heatmap].
 
-    `x` and `y` are kept as given, centres or edges, ascending or descending.
+    `x` and `y` are kept as given: 1-D for a rectilinear grid, 2-D for a
+    curvilinear one, as centres or edges/corners. Assigning the other kind
+    switches the grid in place; the artist stays the same.
     """
 
     @property
+    def path(self) -> str:
+        """`"rectilinear"` or `"curvilinear"`: how the grid is looked up when drawing."""
+        return "rectilinear" if self._props()["coord_shape"] is None else "curvilinear"
+
+    def _coord(self, name: str) -> np.ndarray:
+        values = from_bytes(self._spec()["buffers"][name])
+        shape = self._props()["coord_shape"]
+        return values if shape is None else values.reshape(shape)
+
+    @property
     def x(self) -> np.ndarray:
-        """The x coordinates as given: cell centres or edges, float32, read-only."""
-        return from_bytes(self._spec()["buffers"]["x"])
+        """The x coordinates as given (float32, read-only), 1-D or 2-D."""
+        return self._coord("x")
 
     @x.setter
     def x(self, value) -> None:
@@ -366,8 +378,8 @@ class HeatmapArtist(ScalarFieldArtist):
 
     @property
     def y(self) -> np.ndarray:
-        """The y coordinates as given: cell centres or edges, float32, read-only."""
-        return from_bytes(self._spec()["buffers"]["y"])
+        """The y coordinates as given (float32, read-only), 1-D or 2-D."""
+        return self._coord("y")
 
     @y.setter
     def y(self, value) -> None:
@@ -386,35 +398,44 @@ class HeatmapArtist(ScalarFieldArtist):
         """Change several properties in one update, and so one redraw.
 
         A new `z` of a different shape needs matching `x` and `y` in the same
-        call, since the old coordinates would no longer fit:
+        call, since the old coordinates would no longer fit; so does switching
+        between 1-D and 2-D coordinates:
 
         >>> hm.set(z=new_z, x=new_x, y=new_y)
         """
         unset = _UNSET
         old = self._props()
-        buffers = self._spec()["buffers"]
         if z is not unset:
             data = to_image(z)
             ny, nx = data.shape
         else:
             ny, nx = old["ny"], old["nx"]
-        new = {}
-        if z is not unset:
-            new["z"] = data.tobytes()
-        for name, value, n in (("x", x, nx), ("y", y, ny)):
-            if value is not unset:
-                new[name] = to_grid_coords(value, n, name).tobytes()
-            else:
-                # Re-checked against the shape `z` is about to have.
-                to_grid_coords(from_bytes(buffers[name]), n, name)
+        # The coordinates the heatmap will have, checked together against the
+        # shape `z` will have.
+        xs, ys, shape = to_heatmap_coords(
+            self._coord("x") if x is unset else x,
+            self._coord("y") if y is unset else y,
+            nx,
+            ny,
+        )
         new_cmap = old["cmap"] if cmap is unset else check_choice(cmap, COLORMAPS, "cmap")
         new_vmin, new_vmax = check_clim(
             old["vmin"] if vmin is unset else vmin,
             old["vmax"] if vmax is unset else vmax,
         )
+        buffers = {"x": xs.tobytes(), "y": ys.tobytes()}
+        if z is not unset:
+            buffers["z"] = data.tobytes()
         self._figure._update_artist(
             self._id,
-            props={"nx": nx, "ny": ny, "cmap": new_cmap, "vmin": new_vmin, "vmax": new_vmax},
-            buffers=new,
+            props={
+                "nx": nx,
+                "ny": ny,
+                "coord_shape": None if shape is None else list(shape),
+                "cmap": new_cmap,
+                "vmin": new_vmin,
+                "vmax": new_vmax,
+            },
+            buffers=buffers,
         )
         return self
