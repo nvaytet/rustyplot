@@ -184,6 +184,8 @@ class Axes:
                 "`colorbar` needs the artist returned by `ax.image` or `ax.heatmap`, "
                 f"got {type(artist).__name__}."
             )
+        if artist._figure is not self._figure:
+            raise ValueError("that artist belongs to a different figure; a colorbar must sit in the figure of its artist.")
         spec = artist._spec()
         if spec["axes"] != self._index:
             raise ValueError(

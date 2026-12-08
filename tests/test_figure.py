@@ -744,3 +744,10 @@ def test_colorbar_keeps_an_explicit_view_and_can_be_removed():
     assert fig._view_explicit == [True]
     cb.remove()
     assert not artists(fig, "colorbar")
+
+
+def test_colorbar_rejects_an_artist_from_another_figure():
+    _, ax1, img1 = _hm_axes()
+    _, ax2, _ = _hm_axes()
+    with pytest.raises(ValueError, match="different figure"):
+        ax2.colorbar(img1)

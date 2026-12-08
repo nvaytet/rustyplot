@@ -23,6 +23,8 @@ pub const AXIS_LABEL_FONT_SIZE: f32 = 13.0;
 pub const TITLE_FONT_SIZE: f32 = 15.0;
 const CHAR_WIDTH_FACTOR: f32 = 0.62;
 const LINE_HEIGHT_FACTOR: f32 = 1.3;
+/// Smallest plot extent, in pixels, a colorbar may leave its axes.
+const MIN_PLOT_EXTENT: f32 = 40.0;
 pub(crate) const TICK_LENGTH: f32 = 4.0;
 pub(crate) const TICK_LABEL_GAP: f32 = 3.0;
 const FIGURE_PADDING: f32 = 8.0;
@@ -323,33 +325,56 @@ impl Axes2d {
     /// of the plot rect depends on the rect it shrinks, which is solved for.
     pub fn layout(&mut self, cell: Rect) {
         let (l, r, t, b) = self.margins();
-        let drawable: Vec<(ArtistId, &Colorbar, BarDecor)> = self
+        let mut drawable: Vec<(ArtistId, &Colorbar, BarDecor)> = self
             .colorbars
             .iter()
             .filter(|(_, c)| matches!(self.artist(c.source), Some(Artist::Image(_) | Artist::Heatmap(_))))
             .map(|(id, c)| (*id, c, BarDecor::measure(c)))
             .collect();
 
-        let stack = |side: Side, across: f32| -> f32 {
-            drawable
+        // A bar that would squeeze the plot below `MIN_PLOT_EXTENT` is left out
+        // (the newest first) rather than spilling into a neighbouring cell.
+        let (left, right, top, bottom) = loop {
+            let stack = |side: Side, across: f32| -> f32 {
+                drawable
+                    .iter()
+                    .filter(|(_, c, _)| c.side == side)
+                    .map(|(_, c, d)| c.pad + c.thickness.resolve(across) + d.total)
+                    .sum()
+            };
+            let has = |side: Side| drawable.iter().any(|(_, c, _)| c.side == side);
+            // Right margin keeps room for the last x tick label's overhang.
+            let right_margin = |w: f32| {
+                if has(Side::Right) {
+                    FIGURE_PADDING + (r - FIGURE_PADDING).max(stack(Side::Right, w))
+                } else {
+                    r
+                }
+            };
+            let width = solve_extent(cell.width, |w| l + stack(Side::Left, w) + right_margin(w));
+            let height = solve_extent(cell.height, |h| t + stack(Side::Top, h) + b + stack(Side::Bottom, h));
+            let overflowing = |vertical: bool| {
+                let extent = if vertical { width } else { height };
+                extent < MIN_PLOT_EXTENT
+            };
+            // A vertical bar (left/right) eats width; a horizontal one eats height.
+            let culprit = drawable
                 .iter()
-                .filter(|(_, c, _)| c.side == side)
-                .map(|(_, c, d)| c.pad + c.thickness.resolve(across) + d.total)
-                .sum()
-        };
-        let has = |side: Side| drawable.iter().any(|(_, c, _)| c.side == side);
-        // Right margin keeps room for the last x tick label's overhang.
-        let right_margin = |w: f32| {
-            if has(Side::Right) {
-                FIGURE_PADDING + (r - FIGURE_PADDING).max(stack(Side::Right, w))
-            } else {
-                r
+                .rposition(|(_, c, _)| overflowing(c.side.is_vertical()));
+            match culprit {
+                Some(i) => {
+                    drawable.remove(i);
+                }
+                None => {
+                    break (
+                        l + stack(Side::Left, width),
+                        right_margin(width),
+                        t + stack(Side::Top, height),
+                        b + stack(Side::Bottom, height),
+                    );
+                }
             }
         };
-        let width = solve_extent(cell.width, |w| l + stack(Side::Left, w) + right_margin(w));
-        let height = solve_extent(cell.height, |h| t + stack(Side::Top, h) + b + stack(Side::Bottom, h));
-        let (left, right) = (l + stack(Side::Left, width), right_margin(width));
-        let (top, bottom) = (t + stack(Side::Top, height), b + stack(Side::Bottom, height));
         self.rect = cell.shrink(left, right, top, bottom);
         let rect = self.rect;
 
@@ -398,7 +423,7 @@ impl Axes2d {
             };
 
             let (lo, hi) = c.clim;
-            let ticks = decor
+            let placed = decor
                 .ticks
                 .iter()
                 .map(|(v, s)| {
@@ -407,6 +432,7 @@ impl Axes2d {
                     (pos, s.clone())
                 })
                 .collect();
+            let ticks = crate::colorbar::thin_ticks(placed, vertical);
             // Half a line past the tick labels, which sit between strip and label.
             let half = line_height(AXIS_LABEL_FONT_SIZE) / 2.0;
             let beside = TICK_LENGTH
@@ -772,5 +798,25 @@ mod tests {
         bar.thickness = Size::Px(5.0);
         bar.pad = -1.0;
         assert!(bar.validate().unwrap_err().to_string().contains("pad"));
+    }
+
+    #[test]
+    fn a_bar_that_would_crush_the_plot_is_left_out() {
+        let mut axes = Axes2d::default();
+        let img = axes.push(ImageSeries::new((0..6).map(|v| v as f32).collect(), 3, 2));
+        let mut bar = Colorbar::new(img, Side::Right);
+        bar.thickness = Size::Px(250.0);
+        axes.set_colorbar(ArtistId(50), bar);
+        axes.layout(Rect::new(0.0, 0.0, 200.0, 300.0));
+        assert!(axes.bars.is_empty());
+        assert!(axes.rect.width >= MIN_PLOT_EXTENT);
+    }
+
+    #[test]
+    fn a_short_bar_thins_its_tick_labels_so_they_do_not_touch() {
+        let long = with_bar(Side::Bottom, |_| {});
+        let short = with_bar(Side::Bottom, |b| b.length = Size::Px(40.0));
+        assert!(short.bars[0].ticks.len() < long.bars[0].ticks.len());
+        assert!(short.bars[0].ticks.len() >= 1);
     }
 }

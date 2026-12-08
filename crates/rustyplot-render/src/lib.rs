@@ -806,8 +806,8 @@ impl Renderer {
                     BarGpu { id: *id, uniform_buffer, bind_group, images: Vec::new() }
                 }
             };
-            let z = gradient_values(bar.clim());
-            let grid = Grid::gradient(&z, bar.side.is_vertical(), bar.clim(), bar.cmap().index());
+            let z = gradient_values();
+            let grid = Grid::gradient(&z, bar.side.is_vertical(), bar.cmap().index());
             image
                 .sync(device, queue, &mut slot.images, [(*id, grid)].into_iter());
             gpu.bars.push(slot);
@@ -957,12 +957,7 @@ impl Renderer {
                 let Some(bar) = gpu.bars.iter().find(|b| b.id == placed.id) else {
                     continue;
                 };
-                let (lo, hi) = placed.clim;
-                let view = if placed.side.is_vertical() {
-                    View2d::new(0.0, 1.0, lo, hi)
-                } else {
-                    View2d::new(lo, hi, 0.0, 1.0)
-                };
+                let view = View2d::new(0.0, 1.0, 0.0, 1.0);
                 self.queue.write_buffer(
                     &bar.uniform_buffer,
                     0,

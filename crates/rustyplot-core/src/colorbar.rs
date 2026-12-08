@@ -191,3 +191,26 @@ impl BarDecor {
         Self { ticks: kept, label_width, total }
     }
 }
+
+/// Keep every `k`th tick, the smallest `k` for which neighbouring labels do
+/// not touch. Tick values are chosen without knowing how long the bar turns
+/// out to be, so a short bar must thin them here.
+pub(crate) fn thin_ticks(ticks: Vec<(f32, String)>, vertical: bool) -> Vec<(f32, String)> {
+    let font = crate::axes::TICK_FONT_SIZE;
+    let gap = crate::axes::TICK_LABEL_GAP;
+    // Centre-to-centre room two labels need, along the bar.
+    let room = |a: &str, b: &str| {
+        if vertical {
+            crate::axes::line_height(font) + gap
+        } else {
+            (crate::axes::text_width(a, font) + crate::axes::text_width(b, font)) / 2.0 + 2.0 * gap
+        }
+    };
+    for k in 1..=ticks.len().max(1) {
+        let kept: Vec<_> = ticks.iter().step_by(k).collect();
+        if kept.windows(2).all(|w| (w[1].0 - w[0].0).abs() >= room(&w[0].1, &w[1].1)) {
+            return kept.into_iter().cloned().collect();
+        }
+    }
+    ticks.into_iter().take(1).collect()
+}
