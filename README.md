@@ -103,13 +103,16 @@ way.
 `masked=` says how to draw them instead:
 
 ```python
-ax.plot(x, y_masked, masked={"style": "dashed", "color": "#808080"})   # bridge each gap
+ax.plot(x, y_masked, masked={"style": "dashed", "color": "#808080"})   # line runs through, dashed
 ax.scatter(x, y, color=values_masked, masked={"cmap": "gray"})        # data under the mask
 ax.image(z_masked, masked={"color": "#ff0000"})                       # flat colour
 ```
 
-Lines take any of `style` (default `"dashed"`), `width` and `color`; a masked run at either
-end has nothing to bridge. Scatters, images and heatmaps take a `color`, or a `cmap` that
+Lines take any of `style`, `width`, `color` and `marker`; what you leave out follows the
+line (`{}` is the same as `None`: a gap). The line is drawn through the data under the mask,
+and each point owns the half of every adjacent segment nearest to it, so a masked stretch is
+restyled from the midpoints of the segments around it. Markers on masked points appear only
+when `color` or `marker` is given. Scatters, images and heatmaps take a `color`, or a `cmap` that
 shows the data under the mask with the same limits. A scatter point with a masked `x` or `y`
 is always hidden, and `masked=` on a scatter needs per-point values to restyle. Masked
 entries whose underlying value is NaN stay hidden. It is also a property: `img.masked = None`.

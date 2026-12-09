@@ -220,13 +220,19 @@ pub struct Marker {
     pub size: f32,
 }
 
-/// How the gaps left by masked points are bridged, instead of left empty.
+/// How the masked points of a line are drawn when they are shown at all.
+/// The line runs through their underlying values; each point owns the half
+/// of every adjacent segment nearest to it, and that half takes this style.
 /// Anything `None` follows the line itself.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MaskedLine {
     pub color: Option<[f32; 4]>,
     pub width: Option<f32>,
-    pub style: LineStyle,
+    pub style: Option<LineStyle>,
+    /// Draw markers on masked points even if the line has none.
+    pub marker: Option<MarkerStyle>,
+    /// Per point: whether it is masked. As long as the series.
+    pub flags: Vec<bool>,
 }
 
 /// A polyline: `x`/`y` in visit order, one colour for the whole series
@@ -240,7 +246,7 @@ pub struct LineSeries {
     pub color: [f32; 4],
     pub line: Option<Line>,
     pub marker: Option<Marker>,
-    /// Drawn between the points either side of each run of masked ones.
+    /// `None` leaves masked points out (as gaps, NaN in `x`/`y`).
     pub masked: Option<MaskedLine>,
 }
 
@@ -264,6 +270,52 @@ impl LineSeries {
         Ok(())
     }
 
+    /// Show masked points: where `x`/`y` are NaN but the matching entry of
+    /// `under_x`/`under_y` (the data under the mask; either may be empty,
+    /// meaning "nothing masked in that coordinate") is finite, take that
+    /// value and flag the point. Points with no finite underlying value
+    /// stay NaN, i.e. real gaps.
+    pub fn reveal_masked(&mut self, under_x: &[f32], under_y: &[f32], mut style: MaskedLine) {
+        let n = self.len();
+        style.flags = vec![false; n];
+        for i in 0..n {
+            for (data, under) in [(&mut self.x, under_x), (&mut self.y, under_y)] {
+                if let Some(&u) = under.get(i) {
+                    if !data[i].is_finite() && u.is_finite() {
+                        data[i] = u;
+                        style.flags[i] = true;
+                    }
+                }
+            }
+        }
+        self.masked = Some(style);
+    }
+
+    pub fn is_masked(&self, i: usize) -> bool {
+        self.masked.as_ref().is_some_and(|m| m.flags.get(i).copied().unwrap_or(false))
+    }
+
+    /// The colour of point `i`: the masked colour if it is masked and has one.
+    pub fn color_at(&self, i: usize) -> [f32; 4] {
+        match &self.masked {
+            Some(m) if self.is_masked(i) => m.color.unwrap_or(self.color),
+            _ => self.color,
+        }
+    }
+
+    /// The marker drawn at point `i`, if any. A masked point shows one only
+    /// if its style asks for it, with a marker of its own or a colour.
+    pub fn marker_at(&self, i: usize) -> Option<Marker> {
+        let Some(m) = self.masked.as_ref().filter(|_| self.is_masked(i)) else {
+            return self.marker;
+        };
+        match (m.marker, self.marker) {
+            (Some(style), base) => Some(Marker { style, size: base.map_or(6.0, |b| b.size) }),
+            (None, base) if m.color.is_some() => base,
+            _ => None,
+        }
+    }
+
     /// Index of the marker closest to a pixel position, within `max_px`.
     /// Always `None` when this series has no markers: a bare stroked line is
     /// not itself pickable in v1, the same way only points (not some
@@ -279,7 +331,7 @@ impl LineSeries {
         if self.marker.is_none() {
             return None;
         }
-        nearest_point(&self.x, &self.y, |_| true, px, py, view, vp, max_px)
+        nearest_point(&self.x, &self.y, |i| self.marker_at(i).is_some(), px, py, view, vp, max_px)
     }
 }
 
@@ -456,6 +508,29 @@ mod tests {
             s.validate(),
             Err(SeriesError::LengthMismatch { field: "y", .. })
         ));
+    }
+
+    #[test]
+    fn revealing_masked_points_fills_them_in_and_flags_them() {
+        let nan = f32::NAN;
+        let mut s = LineSeries {
+            masked: None,
+            x: vec![0.0, 1.0, 2.0, 3.0],
+            y: vec![5.0, nan, nan, 8.0],
+            color: [0.0; 4],
+            line: None,
+            marker: Some(Marker { style: MarkerStyle::Circle, size: 4.0 }),
+        };
+        // Point 1 has data under its mask; point 2 is a real NaN.
+        let style = MaskedLine { color: None, width: None, style: None, marker: None, flags: vec![] };
+        s.reveal_masked(&[], &[nan, 6.0, nan, nan], style);
+        assert_eq!(s.y[1], 6.0);
+        assert!(s.y[2].is_nan());
+        assert_eq!((s.is_masked(0), s.is_masked(1), s.is_masked(2)), (false, true, false));
+        // No colour or marker asked for: no marker on the masked point.
+        assert!(s.marker_at(0).is_some() && s.marker_at(1).is_none());
+        s.masked.as_mut().unwrap().color = Some([1.0; 4]);
+        assert!(s.marker_at(1).is_some());
     }
 
     #[test]

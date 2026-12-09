@@ -195,9 +195,13 @@ impl Plot {
         line_style: &str,
         marker: &str,
         marker_size: f32,
+        masked_active: bool,
         masked_style: &str,
         masked_width: Option<f32>,
         masked_color: &[f32],
+        masked_marker: &str,
+        under_x: &[f32],
+        under_y: &[f32],
     ) -> Result<(), JsError> {
         if color.len() != 4 {
             return Err(JsError::new(&format!(
@@ -233,34 +237,53 @@ impl Plot {
                 )));
             }
         };
-        let masked = match masked_style {
-            "" => None,
-            "solid" | "dashed" => Some(MaskedLine {
+        let masked = if masked_active {
+            Some(MaskedLine {
                 color: match masked_color.len() {
                     0 => None,
                     4 => Some([masked_color[0], masked_color[1], masked_color[2], masked_color[3]]),
                     n => return Err(JsError::new(&format!("a masked colour has 4 elements, got {n}"))),
                 },
                 width: masked_width,
-                style: if masked_style == "dashed" { LineStyle::Dashed } else { LineStyle::Solid },
-            }),
-            other => {
-                return Err(JsError::new(&format!(
-                    "unsupported masked line style '{other}'; supported styles are: \"solid\", \"dashed\""
-                )));
-            }
+                style: match masked_style {
+                    "" => None,
+                    "solid" => Some(LineStyle::Solid),
+                    "dashed" => Some(LineStyle::Dashed),
+                    other => {
+                        return Err(JsError::new(&format!(
+                            "unsupported masked line style '{other}'; supported styles are: \"solid\", \"dashed\""
+                        )));
+                    }
+                },
+                marker: match masked_marker {
+                    "" => None,
+                    "o" => Some(MarkerStyle::Circle),
+                    other => {
+                        return Err(JsError::new(&format!(
+                            "unsupported masked marker style '{other}'; supported styles are: \"o\" (circle)"
+                        )));
+                    }
+                },
+                flags: Vec::new(),
+            })
+        } else {
+            None
         };
+        let mut series = LineSeries {
+            masked: None,
+            x: x.to_vec(),
+            y: y.to_vec(),
+            color: [color[0], color[1], color[2], color[3]],
+            line,
+            marker,
+        };
+        if let Some(style) = masked {
+            series.reveal_masked(under_x, under_y, style);
+        }
         self.set_artist(
             axes,
             id,
-            Artist::Line(LineSeries {
-                masked,
-                x: x.to_vec(),
-                y: y.to_vec(),
-                color: [color[0], color[1], color[2], color[3]],
-                line,
-                marker,
-            }),
+            Artist::Line(series),
         )
     }
 

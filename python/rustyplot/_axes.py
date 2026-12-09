@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from ._artist import (
-    NO_STROKE_FOR_BRIDGE,
+    NO_STROKE_FOR_MASKED_STYLE,
     ColorbarArtist,
     ColorMapped,
     HeatmapArtist,
@@ -17,7 +17,7 @@ from ._artist import (
 )
 from ._data import (
     ORIGINS,
-    step_vertices,
+    step_expand,
     check_choice,
     check_clim,
     check_cmap,
@@ -384,16 +384,20 @@ class Axes:
         >>> line.y = new_y
 
         Masked entries of a numpy masked array leave a gap. `masked` instead
-        bridges each gap with one segment: `{"style": "dashed", "width": 1,
-        "color": "#808080"}`, any of which may be left out (a dashed bridge
-        in the line's own colour and width by default; `{}` is enough).
-        Masked runs at either end have nothing to bridge to.
+        draws the line through the data under the mask, restyled: `{"style":
+        "dashed", "width": 1, "color": "#808080", "marker": "o"}`, any of
+        which may be left out (it then follows the line). Each point owns the
+        half of every adjacent segment nearest to it, so a masked point turns
+        the halves either side of it dashed. Markers on masked points are
+        only drawn if `color` or `marker` is given. `None` or `{}` leave the
+        gap.
         """
         xs = to_float32(x, "x")
         ys = to_float32(y, "y")
         if xs.size != ys.size:
             raise ValueError(f"`x` has {xs.size} elements but `y` has {ys.size}.")
-        artist_id = self._add_line("plot", xs, ys, line, marker, color, masked)
+        under = (underlying(x), underlying(y))
+        artist_id = self._add_line("plot", xs, ys, under, line, marker, color, masked)
         return LineArtist(self._figure, artist_id)
 
     def step(
@@ -422,11 +426,12 @@ class Axes:
         """
         xs = to_float32(x, "x")
         ys = to_float32(y, "y")
-        x2, y2 = step_vertices(xs, ys, where)
-        artist_id = self._add_line("step", x2, y2, line, None, color, masked)
-        return StepArtist(self._figure, artist_id, xs, ys, where)
+        under = (underlying(x), underlying(y))
+        x2, y2, under_x, under_y = step_expand(xs, ys, *under, where)
+        artist_id = self._add_line("step", x2, y2, (under_x, under_y), line, None, color, masked)
+        return StepArtist(self._figure, artist_id, xs, ys, under, where)
 
-    def _add_line(self, name: str, xs, ys, line, marker, color, masked) -> int:
+    def _add_line(self, name: str, xs, ys, under, line, marker, color, masked) -> int:
         width, style, line_color = _parse_line(line)
         marker_style, marker_size = _parse_marker(marker)
         if not style and not marker_style:
@@ -437,8 +442,8 @@ class Axes:
                 "draw; drop `line=None` for a solid line, or pass `marker={'style': 'o'}`."
             )
         mask_props = to_masked_line(masked)
-        if mask_props["style"] and not style:
-            raise ValueError(NO_STROKE_FOR_BRIDGE)
+        if (mask_props["style"] or mask_props["width"]) and not style:
+            raise ValueError(NO_STROKE_FOR_MASKED_STYLE)
         chosen = line_color if line_color is not None else color
         if chosen is None:
             chosen = self._next_color()
@@ -457,7 +462,12 @@ class Axes:
                 "marker_size": marker_size,
                 "masked": mask_props,
             },
-            {"x": xs.tobytes(), "y": ys.tobytes(), "color": colors.tobytes()},
+            {
+                "x": xs.tobytes(),
+                "y": ys.tobytes(),
+                "color": colors.tobytes(),
+                **{name: u.tobytes() for name, u in zip(("under_x", "under_y"), under) if u is not None},
+            },
         )
         return artist_id
 

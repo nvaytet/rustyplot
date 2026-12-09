@@ -26,7 +26,7 @@ from ._data import (
     to_float32,
     format_size,
     STEP_WHERE,
-    step_vertices,
+    step_expand,
     to_masked_fields,
     to_masked_line,
     underlying,
@@ -72,10 +72,21 @@ def scatter_mapping(props: dict, passed: dict, mapped: bool) -> dict:
     return {"cmap": cmap, "vmin": vmin, "vmax": vmax}
 
 
-NO_STROKE_FOR_BRIDGE = (
-    "`masked` bridges the gaps of a line's stroke, but this plot has no line (`line=None`), "
-    "so there is nothing to bridge. Keep the default solid line, or drop `masked`."
+NO_STROKE_FOR_MASKED_STYLE = (
+    "`masked` restyles the stroke of a line, but this plot has no line (`line=None`). "
+    "Keep the default solid line, or restyle the markers of masked points with "
+    "`masked={\"color\": ...}` or `masked={\"marker\": \"o\"}`."
 )
+
+
+def under_of(x, y, xy) -> tuple:
+    """The data under the masks of newly assigned coordinates, one entry each
+    for `x` and `y`: an array, `None` (nothing masked), or `_UNSET` for a
+    coordinate that was not assigned and so keeps what it had."""
+    if xy is not None:
+        pair = xy if isinstance(xy, (tuple, list)) and len(xy) == 2 else (None, None)
+        return underlying(pair[0]), underlying(pair[1])
+    return (underlying(x) if x is not None else _UNSET, underlying(y) if y is not None else _UNSET)
 
 
 def masked_view(wire: dict) -> dict | None:
@@ -121,6 +132,8 @@ class PointsArtist(Artist):
     """Shared `x`/`y` data API of the point-based artists (scatter and line)."""
 
     _STYLE_KEYS: tuple[str, ...] = ()
+    # Whether the data under the masks of `x` and `y` travels with the points.
+    _TRACKS_UNDER = False
 
     def _write(self, xs: np.ndarray, ys: np.ndarray, **style) -> None:
         raise NotImplementedError
@@ -207,6 +220,8 @@ class PointsArtist(Artist):
                 f"at once, with `.xy = ...` or `.set(x=..., y=...)`."
             )
 
+        if self._TRACKS_UNDER:
+            kwargs["under"] = under_of(x, y, xy)
         self._write(xs, ys, **kwargs)
         return self
 
@@ -373,27 +388,36 @@ class LineArtist(PointsArtist):
     """One line, returned by [`Axes.plot`][rustyplot.Axes.plot]."""
 
     _STYLE_KEYS = ("masked",)
+    _TRACKS_UNDER = True
 
-    def _write(self, xs: np.ndarray, ys: np.ndarray, masked=_UNSET) -> None:
+    def _write(self, xs: np.ndarray, ys: np.ndarray, masked=_UNSET, under=(_UNSET, _UNSET)) -> None:
         props = None
         if masked is not _UNSET:
             props = {"masked": to_masked_line(masked)}
-            if props["masked"]["style"] and not self._spec()["props"]["style"]:
-                raise ValueError(NO_STROKE_FOR_BRIDGE)
-        self._figure._update_artist(self._id, props=props, buffers={"x": xs.tobytes(), "y": ys.tobytes()})
+            if (props["masked"]["style"] or props["masked"]["width"]) and not self._spec()["props"]["style"]:
+                raise ValueError(NO_STROKE_FOR_MASKED_STYLE)
+        buffers = {"x": xs.tobytes(), "y": ys.tobytes()}
+        drop = []
+        for name, data in zip(("under_x", "under_y"), under):
+            if data is None:
+                drop.append(name)
+            elif data is not _UNSET:
+                buffers[name] = data.tobytes()
+        self._figure._update_artist(self._id, props=props, buffers=buffers, drop_buffers=tuple(drop))
 
     @property
     def masked(self) -> dict | None:
-        """How the gaps left by masked points are bridged, as a dict with
-        `style`, `width` (or `None`: the line's) and `color` (`None`: the
-        line's); `None` leaves them empty. Assign a dict to change it."""
+        """How masked points are drawn, as a dict with `style`, `width`,
+        `color` and `marker` (each `None` where it follows the line); `None`
+        leaves them out. Assign a dict to show them, `None` or `{}` to hide."""
         wire = self._spec()["props"]["masked"]
-        if not wire["style"]:
+        if not wire["active"]:
             return None
         return {
-            "style": wire["style"],
+            "style": wire["style"] or None,
             "width": wire["width"],
             "color": tuple(wire["color"]) or None,
+            "marker": wire["marker"] or None,
         }
 
     @masked.setter
@@ -410,10 +434,11 @@ class StepArtist(LineArtist):
 
     _STYLE_KEYS = ("masked", "where")
 
-    def __init__(self, figure, artist_id: int, xs: np.ndarray, ys: np.ndarray, where: str | None) -> None:
+    def __init__(self, figure, artist_id: int, xs, ys, under: tuple, where: str | None) -> None:
         super().__init__(figure, artist_id)
         # Copies: `to_float32` may hand back the caller's own array.
         self._xs, self._ys, self._where = xs.copy(), ys.copy(), where
+        self._under = under
 
     def _read_xy(self) -> tuple[np.ndarray, np.ndarray]:
         frozen = [np.frombuffer(a.tobytes(), dtype=np.float32) for a in (self._xs, self._ys)]
@@ -460,6 +485,10 @@ class StepArtist(LineArtist):
                 f"unexpected keyword argument(s) {', '.join(sorted(unknown))} for a step artist; "
                 "supported: x, y, xy, where, masked."
             )
+        under = list(self._under)
+        for i, new in enumerate(under_of(x, y, xy)):
+            if new is not _UNSET:
+                under[i] = new
         if xy is not None:
             x, y = to_xy(xy)
         xs = to_float32(x, "x") if x is not None else self._xs
@@ -471,9 +500,10 @@ class StepArtist(LineArtist):
         effective = None if xs.size == ys.size + 1 else new_where
         if xs.size == ys.size + 1 and where is not _UNSET and where is not None:
             effective = where  # let step_vertices explain why this is rejected
-        x2, y2 = step_vertices(xs, ys, effective)
-        LineArtist._write(self, x2, y2, **kwargs)
+        x2, y2, under_x, under_y = step_expand(xs, ys, *under, effective)
+        LineArtist._write(self, x2, y2, under=(under_x, under_y), **kwargs)
         self._xs, self._ys, self._where = xs.copy(), ys.copy(), new_where
+        self._under = tuple(under)
         return self
 
 

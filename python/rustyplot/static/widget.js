@@ -190,9 +190,13 @@ async function render({ model, el }) {
                 p.style,
                 p.marker,
                 p.marker_size,
+                p.masked.active,
                 p.masked.style,
                 p.masked.width ?? undefined,
-                Float32Array.from(p.masked.color)
+                Float32Array.from(p.masked.color),
+                p.masked.marker,
+                asFloat32(b.under_x),
+                asFloat32(b.under_y)
             );
         } else if (spec.kind === "image") {
             const p = spec.props;

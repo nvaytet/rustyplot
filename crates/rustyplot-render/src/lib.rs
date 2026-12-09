@@ -8,7 +8,7 @@ mod image;
 mod text;
 
 use bytemuck::{Pod, Zeroable};
-use rustyplot_core::{ArtistId, Axes2d, Backend, LineStyle, MaskStyle, Rect, Scene, ScatterSeries, View2d, Viewport};
+use rustyplot_core::{ArtistId, Axes2d, Backend, Line, LineSeries, LineStyle, MaskStyle, Rect, Scene, ScatterSeries, View2d, Viewport};
 use wgpu::util::DeviceExt;
 
 use chrome::ChromeInstance;
@@ -216,6 +216,26 @@ impl AxesGpu {
 /// renderer as NaN, which would otherwise corrupt the vertices around it.
 fn is_plotted(x: f32, y: f32) -> bool {
     x.is_finite() && y.is_finite()
+}
+
+/// How the stroke touching point `i` of a line looks.
+#[derive(Clone, Copy)]
+struct Stroke {
+    width: f32,
+    dashed: bool,
+    color: [f32; 4],
+}
+
+fn stroke_at(l: &LineSeries, line: &Line, i: usize) -> Stroke {
+    let base = Stroke { width: line.width, dashed: matches!(line.style, LineStyle::Dashed), color: l.color };
+    match &l.masked {
+        Some(m) if l.is_masked(i) => Stroke {
+            width: m.width.unwrap_or(base.width),
+            dashed: m.style.map_or(base.dashed, |s| matches!(s, LineStyle::Dashed)),
+            color: m.color.unwrap_or(base.color),
+        },
+        _ => base,
+    }
 }
 
 /// Write `instances` into `buffer`, reusing the existing allocation when it
@@ -862,14 +882,14 @@ impl Renderer {
             // the same per-axes instance buffer, so they get circular-disc
             // rendering for free instead of needing a pipeline of their own.
             for l in axes.lines() {
-                let Some(marker) = &l.marker else {
-                    continue;
-                };
                 for i in (0..l.len()).filter(|&i| is_plotted(l.x[i], l.y[i])) {
+                    let Some(marker) = l.marker_at(i) else {
+                        continue;
+                    };
                     instances.push(PointInstance {
                         center: [l.x[i], l.y[i]],
                         size: marker.size,
-                        color: l.color,
+                        color: l.color_at(i),
                         value: 0.0,
                         masked: 0.0,
                     });
@@ -888,14 +908,15 @@ impl Renderer {
                 let Some(line) = &l.line else {
                     continue;
                 };
-                if matches!(line.style, LineStyle::Dashed) {
-                    continue;
-                }
                 for i in (0..l.len()).filter(|&i| is_plotted(l.x[i], l.y[i])) {
+                    let stroke = stroke_at(l, line, i);
+                    if stroke.dashed {
+                        continue;
+                    }
                     instances.push(PointInstance {
                         center: [l.x[i], l.y[i]],
-                        size: line.width,
-                        color: l.color,
+                        size: stroke.width,
+                        color: stroke.color,
                         value: 0.0,
                         masked: 0.0,
                     });
@@ -984,7 +1005,6 @@ impl Renderer {
             let Some(line) = &l.line else {
                 continue;
             };
-            let dashed = matches!(line.style, LineStyle::Dashed);
             // Cumulative screen-space arc length up to each point, at the
             // view current right now -- see `LineInstance::start_t`.
             let vp = axes.rect.viewport();
@@ -1000,39 +1020,38 @@ impl Renderer {
                 }
                 let previous = last_plotted.replace(i);
                 let Some(j) = previous else { continue };
-                // A masked (non-finite) point leaves a gap: no segment touches
-                // it. With a mask style the gap is bridged by one segment of
-                // its own, with its own dash phase.
+                // A NaN point leaves a gap: no segment touches it, and the
+                // dash pattern starts afresh after it.
                 if j + 1 != i {
-                    if let Some(m) = &l.masked {
-                        let (sx, sy) = screen[j];
-                        let (ex, ey) = screen[i];
-                        line_instances.push(LineInstance {
-                            start: [l.x[j], l.y[j]],
-                            end: [l.x[i], l.y[i]],
-                            width: m.width.unwrap_or(line.width),
-                            dashed: if matches!(m.style, LineStyle::Dashed) { 1.0 } else { 0.0 },
-                            color: m.color.unwrap_or(l.color),
-                            start_t: 0.0,
-                            end_t: ((ex - sx).powi(2) + (ey - sy).powi(2)).sqrt(),
-                        });
-                    }
                     cumulative = 0.0;
                     continue;
                 }
                 let (sx, sy) = screen[j];
                 let (ex, ey) = screen[i];
-                let start_t = cumulative;
-                cumulative += ((ex - sx).powi(2) + (ey - sy).powi(2)).sqrt();
-                line_instances.push(LineInstance {
-                    start: [l.x[j], l.y[j]],
-                    end: [l.x[i], l.y[i]],
-                    width: line.width,
-                    dashed: if dashed { 1.0 } else { 0.0 },
-                    color: l.color,
-                    start_t,
-                    end_t: cumulative,
-                });
+                let length = ((ex - sx).powi(2) + (ey - sy).powi(2)).sqrt();
+                let (from, to) = (stroke_at(l, line, j), stroke_at(l, line, i));
+                let instance = |start: [f32; 2], end: [f32; 2], stroke: Stroke, start_t: f32, end_t: f32| {
+                    LineInstance {
+                        start,
+                        end,
+                        width: stroke.width,
+                        dashed: if stroke.dashed { 1.0 } else { 0.0 },
+                        color: stroke.color,
+                        start_t,
+                        end_t,
+                    }
+                };
+                let (a, b) = ([l.x[j], l.y[j]], [l.x[i], l.y[i]]);
+                if l.is_masked(j) == l.is_masked(i) {
+                    line_instances.push(instance(a, b, from, cumulative, cumulative + length));
+                } else {
+                    // Each end owns the half of the segment nearest to it.
+                    let mid = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+                    let half = cumulative + length / 2.0;
+                    line_instances.push(instance(a, mid, from, cumulative, half));
+                    line_instances.push(instance(mid, b, to, half, cumulative + length));
+                }
+                cumulative += length;
             }
         }
         line_instances
@@ -1497,24 +1516,40 @@ mod tests {
         assert!(segments.iter().all(|s| s.start_t.is_finite() && s.end_t.is_finite()));
     }
 
-    #[test]
-    fn a_masked_style_bridges_each_interior_gap_only() {
-        let mut scene = Scene::new();
-        let nan = f32::NAN;
-        scene.primary_mut().push(LineSeries {
-            masked: Some(MaskedLine { color: Some([1.0, 0.0, 0.0, 1.0]), width: None, style: LineStyle::Dashed }),
-            x: (0..7).map(|i| i as f32).collect(),
-            y: vec![nan, 1.0, 2.0, nan, nan, 5.0, nan],
+    fn masked_series(y: Vec<f32>, flags: Vec<bool>, style: MaskedLine) -> LineSeries {
+        LineSeries {
+            masked: Some(MaskedLine { flags, ..style }),
+            x: (0..y.len()).map(|i| i as f32).collect(),
+            y,
             color: [0.0, 0.0, 1.0, 1.0],
             line: Some(Line { width: 2.0, style: LineStyle::Solid }),
             marker: None,
-        });
-        let segments = Renderer::build_line_instances(scene.primary());
-        // 1-2 and the bridge 2-5; the leading and trailing runs get none.
-        assert_eq!(segments.len(), 2);
-        let bridge = segments[1];
-        assert_eq!((bridge.start, bridge.end), ([2.0, 2.0], [5.0, 5.0]));
-        assert_eq!((bridge.color, bridge.dashed, bridge.width), ([1.0, 0.0, 0.0, 1.0], 1.0, 2.0));
-        assert_eq!(segments[0].dashed, 0.0);
+        }
+    }
+
+    #[test]
+    fn a_masked_stretch_is_styled_from_the_midpoints_of_its_segments() {
+        let mut scene = Scene::new();
+        let red = Some([1.0, 0.0, 0.0, 1.0]);
+        let style = MaskedLine { color: red, width: None, style: Some(LineStyle::Dashed), marker: None, flags: vec![] };
+        // Three points, the middle one masked: solid, dashed | dashed, solid.
+        scene.primary_mut().push(masked_series(vec![0.0, 1.0, 0.0], vec![false, true, false], style));
+        let s = Renderer::build_line_instances(scene.primary());
+        assert_eq!(s.len(), 4);
+        assert_eq!(s.iter().map(|i| i.dashed).collect::<Vec<_>>(), [0.0, 1.0, 1.0, 0.0]);
+        assert_eq!(s[0].color, [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(s[1].color, [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!((s[0].end, s[1].start), ([0.5, 0.5], [0.5, 0.5]));
+        // The dash phase runs on unbroken through the split.
+        assert_eq!((s[0].end_t, s[1].start_t, s[2].start_t), (s[1].start_t, s[0].end_t, s[1].end_t));
+    }
+
+    #[test]
+    fn a_nan_point_still_breaks_a_styled_line() {
+        let mut scene = Scene::new();
+        let style = MaskedLine { color: None, width: None, style: Some(LineStyle::Dashed), marker: None, flags: vec![] };
+        let y = vec![0.0, 1.0, f32::NAN, 3.0, 4.0];
+        scene.primary_mut().push(masked_series(y, vec![false; 5], style));
+        assert_eq!(Renderer::build_line_instances(scene.primary()).len(), 2);
     }
 }

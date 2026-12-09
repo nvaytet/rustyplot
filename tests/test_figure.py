@@ -7,7 +7,7 @@ import rustyplot as rp
 from rustyplot._data import from_bytes
 
 NO_FIELD_MASK = {"color": [], "cmap": ""}
-NO_LINE_MASK = {"style": "", "width": None, "color": []}
+NO_LINE_MASK = {"active": False, "style": "", "width": None, "color": [], "marker": ""}
 
 
 def artists(fig, kind=None):
@@ -900,21 +900,41 @@ def test_masked_integer_arrays_are_accepted():
     np.testing.assert_array_equal(np.isnan(pts.color), [False, True, False])
 
 
-def test_masked_line_bridges_are_validated_and_defaulted():
+def test_masked_line_style_is_validated_and_inherits_what_is_left_out():
     fig, ax = rp.subplots()
     y = np.ma.masked_array([1.0, 2.0, 3.0], mask=[False, True, False])
     line = ax.plot([0, 1, 2], y)
     assert line.masked is None
-    line.masked = {}
-    assert line.masked == {"style": "dashed", "width": None, "color": None}
-    line.masked = {"style": "solid", "width": 1, "color": "#ff0000"}
-    assert line.masked == {"style": "solid", "width": 1.0, "color": (1.0, 0.0, 0.0, 1.0)}
+    line.masked = {}  # same as None: masked points stay hidden
+    assert line.masked is None
+    line.masked = {"style": "dashed"}
+    assert line.masked == {"style": "dashed", "width": None, "color": None, "marker": None}
+    line.masked = {"style": "solid", "width": 1, "color": "red", "marker": "o"}
+    assert line.masked == {"style": "solid", "width": 1.0, "color": (1.0, 0.0, 0.0, 1.0), "marker": "o"}
     line.masked = None
     assert line.masked is None
     with pytest.raises(ValueError, match="masked line style"):
         ax.plot([0, 1], [0, 1], masked={"style": "dotted"})
+    with pytest.raises(ValueError, match="masked marker style"):
+        ax.plot([0, 1], [0, 1], masked={"marker": "^"})
     with pytest.raises(TypeError, match="style"):
         ax.plot([0, 1], [0, 1], masked={"colour": "#ff0000"})
+
+
+def test_masked_line_sends_the_data_under_the_mask_only_when_there_is_some():
+    fig, ax = rp.subplots()
+    x = np.ma.masked_array([0.0, 1.0, 2.0], mask=[0, 0, 1])
+    y = np.ma.masked_array([5.0, 6.0, 7.0], mask=[0, 1, 0])
+    line = ax.plot(x, y, masked={"color": "red"})
+    buffers = artists(fig, "line")[0]["buffers"]
+    np.testing.assert_array_equal(from_bytes(buffers["under_x"]), [np.nan, np.nan, 2.0])
+    np.testing.assert_array_equal(from_bytes(buffers["under_y"]), [np.nan, 6.0, np.nan])
+    np.testing.assert_array_equal(from_bytes(buffers["y"]), [5.0, np.nan, 7.0])
+    line.set(x=[0, 1, 2], y=[1, 2, 3])
+    buffers = artists(fig, "line")[0]["buffers"]
+    assert "under_x" not in buffers and "under_y" not in buffers
+    plain = ax.plot([0, 1], [0, 1])
+    assert "under_y" not in artists(fig, "line")[1]["buffers"]
 
 
 def test_masked_cmap_or_color_restyles_scatter_values():
@@ -965,13 +985,13 @@ def test_any_matplotlib_colormap_and_its_reversal_is_accepted():
         ax.image(np.zeros((2, 2)), cmap="nope")
 
 
-def test_a_masked_bridge_needs_a_line_to_bridge():
+def test_a_masked_line_style_needs_a_line():
     _, ax = rp.subplots()
-    with pytest.raises(ValueError, match="nothing to bridge"):
-        ax.plot([0, 1], [0, 1], line=None, marker={"style": "o"}, masked={})
-    markers = ax.plot([0, 1], [0, 1], line=None, marker={"style": "o"})
-    with pytest.raises(ValueError, match="nothing to bridge"):
-        markers.masked = {"width": 1}
+    with pytest.raises(ValueError, match="no line"):
+        ax.plot([0, 1], [0, 1], line=None, marker={"style": "o"}, masked={"width": 1})
+    markers = ax.plot([0, 1], [0, 1], line=None, marker={"style": "o"}, masked={"color": "red"})
+    with pytest.raises(ValueError, match="no line"):
+        markers.masked = {"style": "dashed"}
     markers.masked = None
 
 
@@ -1071,3 +1091,15 @@ def test_step_snapshots_its_input_and_handles_xy_and_missing_x():
     spiky = ax.step([0, np.nan, 2], [1, 1000, 3], where="pre")
     ys = _drawn(fig, spiky)[1]
     assert not np.any(ys[np.isfinite(_drawn(fig, spiky)[0])] == 1000)
+
+
+def test_masked_step_carries_the_staircase_of_the_data_under_the_mask():
+    fig, ax = rp.subplots()
+    y = np.ma.masked_array([1.0, 2.0, 3.0], mask=[0, 1, 0])
+    s = ax.step([0, 1, 2, 3], y, masked={"style": "dashed"})
+    buffers = artists(fig, "line")[0]["buffers"]
+    np.testing.assert_array_equal(from_bytes(buffers["y"]), [1, 1, np.nan, np.nan, 3, 3])
+    np.testing.assert_array_equal(from_bytes(buffers["under_y"]), [1, 1, 2, 2, 3, 3])
+    np.testing.assert_array_equal(from_bytes(buffers["under_x"]), [0, 1, 1, 2, 2, 3])
+    s.y = [1, 2, 3]
+    assert "under_y" not in artists(fig, "line")[0]["buffers"]

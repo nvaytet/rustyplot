@@ -71,14 +71,20 @@ def to_masked_fields(masked) -> dict:
 
 
 def to_masked_line(masked) -> dict:
-    """Validate how a line bridges the gaps left by masked points: `None`
-    leaves them empty; a dict with any of `style` ("solid" or "dashed", the
-    default), `width` and `color` draws one segment across each gap."""
+    """Validate how the masked stretches of a line are drawn, and return the wire form.
+
+    `None` or `{}` leave masked points out. Any key shows them, the line
+    running through the underlying values, and restyles that stretch:
+    `style` ("solid" or "dashed"), `width`, `color`, and `marker` (the style
+    of a marker drawn on masked points, which are otherwise left bare when
+    only `color` is given on a line without markers). Whatever is left out
+    follows the line itself.
+    """
     if masked is None:
-        return {"style": "", "width": None, "color": []}
-    if not isinstance(masked, dict) or set(masked) - {"style", "width", "color"}:
+        masked = {}
+    if not isinstance(masked, dict) or set(masked) - {"style", "width", "color", "marker"}:
         raise TypeError(
-            "`masked` is a dict with any of \"style\", \"width\" and \"color\", "
+            "`masked` is a dict with any of \"style\", \"width\", \"color\" and \"marker\", "
             f"e.g. masked={{\"style\": \"dashed\", \"color\": \"#808080\"}}; got {masked!r}."
         )
     width = masked.get("width")
@@ -87,11 +93,23 @@ def to_masked_line(masked) -> dict:
         if not (0 < width < float("inf")):
             raise ValueError(f"masked line `width` must be positive, got {width}.")
     color = masked.get("color")
+    style = masked.get("style")
+    marker = masked.get("marker")
     return {
-        "style": check_choice(masked.get("style", "dashed"), ("solid", "dashed"), "masked line style"),
+        "active": bool(masked),
+        "style": "" if style is None else check_choice(style, ("solid", "dashed"), "masked line style"),
         "width": width,
         "color": [] if color is None else [float(c) for c in to_colors(color, 1).ravel()],
+        "marker": "" if marker is None else check_choice(marker, ("o",), "masked marker style"),
     }
+
+
+def fill_masked(data: np.ndarray, under: np.ndarray | None) -> np.ndarray:
+    """`data` with the entries hidden by a mask filled in from `under`
+    (the output of [`underlying`][rustyplot._data.underlying])."""
+    if under is None:
+        return data
+    return np.where(np.isnan(data) & np.isfinite(under), under, data).astype(np.float32)
 
 
 def to_float32(data, name: str) -> np.ndarray:
@@ -146,6 +164,17 @@ def step_vertices(xs: np.ndarray, ys: np.ndarray, where: str | None) -> tuple[np
             f"(step positions, placed with `where`) or {ny + 1} (bin edges)."
         )
     return np.ascontiguousarray(x2, dtype=np.float32), np.ascontiguousarray(y2, dtype=np.float32)
+
+
+def step_expand(xs, ys, ux, uy, where):
+    """`step_vertices` for the data as drawn, plus the same staircase for the
+    data under its masks (`None` when nothing is masked), which lets the
+    renderer show the masked stretches."""
+    x2, y2 = step_vertices(xs, ys, where)
+    if ux is None and uy is None:
+        return x2, y2, None, None
+    under_x, under_y = step_vertices(fill_masked(xs, ux), fill_masked(ys, uy), where)
+    return x2, y2, under_x, under_y
 
 
 ORIGINS = ("lower", "upper")
