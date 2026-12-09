@@ -75,7 +75,29 @@ impl ScatterSeries {
     /// The `(vmin, vmax)` mapped onto the colormap, or `None` for a series
     /// coloured directly. See [`resolve_clim`].
     pub fn clim(&self) -> Option<(f32, f32)> {
-        self.values.as_ref().map(|v| resolve_clim(v, self.vmin, self.vmax))
+        let values = self.values.as_ref()?;
+        // Points that are not drawn must not flatten the colours of those that are.
+        if (0..self.len()).all(|i| self.has_position(i)) {
+            return Some(resolve_clim(values, self.vmin, self.vmax));
+        }
+        let shown: Vec<f32> = (0..self.len()).filter(|&i| self.has_position(i)).map(|i| values[i]).collect();
+        Some(resolve_clim(&shown, self.vmin, self.vmax))
+    }
+
+    fn has_position(&self, i: usize) -> bool {
+        self.x[i].is_finite() && self.y[i].is_finite()
+    }
+
+    /// Whether point `i` is drawn: it has a position and a colour, which for
+    /// a colormapped point is its value, or the data under a styled mask.
+    pub fn is_visible(&self, i: usize) -> bool {
+        if !self.has_position(i) {
+            return false;
+        }
+        match &self.values {
+            Some(v) => v[i].is_finite() || self.masked.as_ref().is_some_and(|m| m.values[i].is_finite()),
+            None => self.color[i].iter().all(|c| c.is_finite()),
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -131,8 +153,8 @@ impl ScatterSeries {
         vp: Viewport,
         max_px: f32,
     ) -> Option<(usize, f32)> {
-        // A point the renderer hides for want of a value must not be pickable.
-        nearest_point(&self.x, &self.y, self.values.as_deref(), px, py, view, vp, max_px)
+        // A point the renderer hides must not be pickable.
+        nearest_point(&self.x, &self.y, |i| self.is_visible(i), px, py, view, vp, max_px)
     }
 }
 
@@ -143,7 +165,7 @@ impl ScatterSeries {
 fn nearest_point(
     xs: &[f32],
     ys: &[f32],
-    values: Option<&[f32]>,
+    shown: impl Fn(usize) -> bool,
     px: f32,
     py: f32,
     view: &View2d,
@@ -157,7 +179,7 @@ fn nearest_point(
     for i in 0..xs.len() {
         let x = xs[i];
         let y = ys[i];
-        if !x.is_finite() || !y.is_finite() || values.is_some_and(|v| !v[i].is_finite()) {
+        if !x.is_finite() || !y.is_finite() || !shown(i) {
             continue;
         }
         let dx = (x - view.x_min) * sx - px;
@@ -257,7 +279,7 @@ impl LineSeries {
         if self.marker.is_none() {
             return None;
         }
-        nearest_point(&self.x, &self.y, None, px, py, view, vp, max_px)
+        nearest_point(&self.x, &self.y, |_| true, px, py, view, vp, max_px)
     }
 }
 

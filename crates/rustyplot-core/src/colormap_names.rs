@@ -167,3 +167,9 @@ pub(crate) const NAMES: [&str; 166] = [
     "winter",
     "winter_r",
 ];
+pub(crate) const ALIASES: [(&str, &str); 4] = [
+    ("Grays", "Greys"),
+    ("gist_grey", "gist_gray"),
+    ("gist_yerg", "gist_yarg"),
+    ("grey", "gray"),
+];

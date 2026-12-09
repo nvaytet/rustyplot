@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from ._artist import (
+    NO_STROKE_FOR_BRIDGE,
     ColorbarArtist,
     ColorMapped,
     HeatmapArtist,
@@ -398,6 +399,8 @@ class Axes:
                 "draw; drop `line=None` for a solid line, or pass `marker={'style': 'o'}`."
             )
         mask_props = to_masked_line(masked)
+        if mask_props["style"] and not style:
+            raise ValueError(NO_STROKE_FOR_BRIDGE)
         chosen = line_color if line_color is not None else color
         if chosen is None:
             chosen = self._next_color()

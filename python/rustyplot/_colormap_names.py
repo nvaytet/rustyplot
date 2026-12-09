@@ -167,4 +167,8 @@ COLORMAPS = (
     "twilight_shifted_r",
     "winter",
     "winter_r",
+    "Grays",
+    "gist_grey",
+    "gist_yerg",
+    "grey",
 )

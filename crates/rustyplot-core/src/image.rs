@@ -34,6 +34,7 @@ impl Colormap {
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
+        let name = colormap_names::ALIASES.iter().find(|(a, _)| *a == name).map_or(name, |(_, c)| *c);
         colormap_names::NAMES.iter().position(|n| *n == name).map(|i| Colormap(i as u16))
     }
 
@@ -274,6 +275,7 @@ mod tests {
         for (c, name) in fixed {
             assert_eq!(c.name(), name);
         }
+        assert_eq!(Colormap::from_name("grey"), Colormap::from_name("gray"));
         for name in ["Greys", "Greys_r", "viridis_r", "RdBu", "turbo", "twilight_r"] {
             assert!(Colormap::from_name(name).is_some(), "{name}");
         }

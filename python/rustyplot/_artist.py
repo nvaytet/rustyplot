@@ -70,6 +70,12 @@ def scatter_mapping(props: dict, passed: dict, mapped: bool) -> dict:
     return {"cmap": cmap, "vmin": vmin, "vmax": vmax}
 
 
+NO_STROKE_FOR_BRIDGE = (
+    "`masked` bridges the gaps of a line's stroke, but this plot has no line (`line=None`), "
+    "so there is nothing to bridge. Keep the default solid line, or drop `masked`."
+)
+
+
 def masked_view(wire: dict) -> dict | None:
     """The user-facing form of a stored `masked` style."""
     if wire["cmap"]:
@@ -367,7 +373,11 @@ class LineArtist(PointsArtist):
     _STYLE_KEYS = ("masked",)
 
     def _write(self, xs: np.ndarray, ys: np.ndarray, masked=_UNSET) -> None:
-        props = None if masked is _UNSET else {"masked": to_masked_line(masked)}
+        props = None
+        if masked is not _UNSET:
+            props = {"masked": to_masked_line(masked)}
+            if props["masked"]["style"] and not self._spec()["props"]["style"]:
+                raise ValueError(NO_STROKE_FOR_BRIDGE)
         self._figure._update_artist(self._id, props=props, buffers={"x": xs.tobytes(), "y": ys.tobytes()})
 
     @property

@@ -833,7 +833,7 @@ impl Renderer {
                         for i in 0..s.len() {
                             instances.push(PointInstance {
                                 center: [s.x[i], s.y[i]],
-                                size: if is_plotted(s.x[i], s.y[i]) { s.size[i] } else { 0.0 },
+                                size: if s.is_visible(i) { s.size[i] } else { 0.0 },
                                 color: s.color[i],
                                 value: 0.0,
                                 masked: 0.0,

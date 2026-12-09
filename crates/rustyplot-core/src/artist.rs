@@ -33,19 +33,21 @@ impl Artist {
         }
     }
 
-    /// Finite data extent per axis as `(x, y)`, each `(min, max)` or `None`
-    /// when that axis has no finite value. The axes are independent: a point
-    /// with a NaN y still contributes its x.
+    /// Data extent per axis as `(x, y)`, each `(min, max)` or `None` when
+    /// nothing is drawn. Only points that are drawn count, so a masked or NaN
+    /// sample never stretches the view, as in matplotlib.
     pub fn bounds(&self) -> (Option<(f32, f32)>, Option<(f32, f32)>) {
-        let (xs, ys) = match self {
-            Self::Scatter(s) => (&s.x, &s.y),
-            Self::Line(l) => (&l.x, &l.y),
+        let shown: Vec<(f32, f32)> = match self {
+            Self::Scatter(s) => (0..s.len()).filter(|&i| s.is_visible(i)).map(|i| (s.x[i], s.y[i])).collect(),
+            Self::Line(l) => l.x.iter().zip(&l.y).filter(|(x, y)| x.is_finite() && y.is_finite()).map(|(x, y)| (*x, *y)).collect(),
             Self::Image(_) | Self::Heatmap(_) => {
                 let (x, y) = self.fill_bounds().expect("grids have bounds");
                 return (Some(x), Some(y));
             }
         };
-        (finite_range(xs), finite_range(ys))
+        let xs: Vec<f32> = shown.iter().map(|p| p.0).collect();
+        let ys: Vec<f32> = shown.iter().map(|p| p.1).collect();
+        (finite_range(&xs), finite_range(&ys))
     }
 
     /// The rectangle a grid artist fills, as `((left, right), (bottom, top))`.

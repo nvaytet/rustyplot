@@ -635,20 +635,31 @@ mod tests {
         axes.push(ScatterSeries::new(vec![0.0, f32::NAN, 4.0], vec![1.0, 9.0, 3.0], 1.0, [0.0; 4]));
         axes.autoscale(0.0);
         assert_eq!((axes.view.x_min, axes.view.x_max), (0.0, 4.0));
-        assert_eq!((axes.view.y_min, axes.view.y_max), (1.0, 9.0));
+        assert_eq!((axes.view.y_min, axes.view.y_max), (1.0, 3.0));
     }
 
     #[test]
-    fn autoscale_treats_each_axis_independently() {
+    fn autoscale_counts_only_points_that_are_drawn() {
         let mut axes = Axes2d::default();
         axes.push(ScatterSeries::new(vec![0.0, 100.0, 4.0], vec![1.0, f32::NAN, 3.0], 1.0, [0.0; 4]));
         axes.autoscale(0.0);
-        assert_eq!((axes.view.x_min, axes.view.x_max), (0.0, 100.0));
+        assert_eq!((axes.view.x_min, axes.view.x_max), (0.0, 4.0));
         let mut axes = Axes2d::default();
         axes.push(ScatterSeries::new(vec![2.0, 5.0], vec![f32::NAN, f32::NAN], 1.0, [0.0; 4]));
+        let before = axes.view;
         axes.autoscale(0.0);
-        assert_eq!((axes.view.x_min, axes.view.x_max), (2.0, 5.0));
-        assert_eq!((axes.view.y_min, axes.view.y_max), (0.0, 1.0));
+        assert_eq!(axes.view, before);
+    }
+
+    #[test]
+    fn hidden_points_do_not_stretch_the_colour_limits() {
+        let mut s = ScatterSeries::new(vec![0.0, f32::NAN, 2.0], vec![0.0, 1.0, 2.0], 1.0, [0.0; 4]);
+        s.color.clear();
+        s.values = Some(vec![0.0, 1e6, 2.0]);
+        assert_eq!(s.clim(), Some((0.0, 2.0)));
+        let mut rgb = ScatterSeries::new(vec![0.0, 1.0], vec![0.0, 1.0], 1.0, [0.0; 4]);
+        rgb.color[1] = [f32::NAN, f32::NAN, f32::NAN, 1.0];
+        assert!(rgb.is_visible(0) && !rgb.is_visible(1));
     }
 
     #[test]

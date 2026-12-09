@@ -963,3 +963,18 @@ def test_any_matplotlib_colormap_and_its_reversal_is_accepted():
         img.cmap = "Viridis"
     with pytest.raises(ValueError, match="append `_r`"):
         ax.image(np.zeros((2, 2)), cmap="nope")
+
+
+def test_a_masked_bridge_needs_a_line_to_bridge():
+    _, ax = rp.subplots()
+    with pytest.raises(ValueError, match="nothing to bridge"):
+        ax.plot([0, 1], [0, 1], line=None, marker={"style": "o"}, masked={})
+    markers = ax.plot([0, 1], [0, 1], line=None, marker={"style": "o"})
+    with pytest.raises(ValueError, match="nothing to bridge"):
+        markers.masked = {"width": 1}
+    markers.masked = None
+
+
+def test_matplotlib_alias_names_are_accepted():
+    _, ax = rp.subplots()
+    assert ax.image(np.zeros((2, 2)), cmap="grey").cmap == "grey"
