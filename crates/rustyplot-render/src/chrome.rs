@@ -50,20 +50,19 @@ pub fn build_chrome(axes: &Axes2d) -> Vec<ChromeInstance> {
     let rect = axes.rect;
     let mut instances = Vec::new();
 
-    // Minimal style: only the left and bottom spines (open box), matching
-    // matplotlib's "despine" look rather than a fully closed box.
-    instances.push(ChromeInstance::new(
-        rect.x - SPINE_WIDTH / 2.0,
-        rect.y,
-        SPINE_WIDTH,
-        rect.height,
-    ));
-    instances.push(ChromeInstance::new(
-        rect.x,
-        rect.y + rect.height - SPINE_WIDTH / 2.0,
-        rect.width,
-        SPINE_WIDTH,
-    ));
+    // A closed box, centred on the plot edge. Each side extends half a
+    // spine width past the corners so they are filled in.
+    let w = SPINE_WIDTH;
+    let (left, top) = (rect.x - w / 2.0, rect.y - w / 2.0);
+    let (right, bottom) = (rect.x + rect.width - w / 2.0, rect.y + rect.height - w / 2.0);
+    for (x, y, width, height) in [
+        (left, top, w, rect.height + w),
+        (right, top, w, rect.height + w),
+        (left, top, rect.width + w, w),
+        (left, bottom, rect.width + w, w),
+    ] {
+        instances.push(ChromeInstance::new(x, y, width, height));
+    }
 
     let (xticks, _) = axes.xticks();
     for v in xticks {
@@ -178,11 +177,18 @@ mod tests {
     }
 
     #[test]
-    fn chrome_includes_two_spines_and_some_ticks() {
+    fn chrome_is_a_closed_box_with_ticks_on_the_bottom_and_left_only() {
         let a = axes();
         let instances = build_chrome(&a);
-        // At least the two spines plus a handful of tick marks.
-        assert!(instances.len() > 2);
+        assert!(instances.len() > 4);
+        let r = a.rect;
+        for inst in &instances[4..] {
+            let [x, y, _, _] = inst.rect;
+            assert!(x < r.x || y >= r.y + r.height - 1.0, "tick outside left/bottom: {:?}", inst.rect);
+        }
+        // Spines cover all four edges, corners included.
+        let [x, y, w, h] = instances[1].rect;
+        assert!(x + w > r.x + r.width && y < r.y && y + h > r.y + r.height);
     }
 
     #[test]

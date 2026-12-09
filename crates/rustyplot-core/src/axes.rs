@@ -326,8 +326,8 @@ impl Axes2d {
                 line_height(TITLE_FONT_SIZE)
             };
 
-        // No right spine in the default (minimal) style, but the last x tick
-        // label can overhang the plot area; give it room not to be clipped.
+        // The last x tick label can overhang the plot area; give it room not
+        // to be clipped.
         let right = FIGURE_PADDING + max_xlabel_width / 2.0;
 
         (left, right, top, bottom)
