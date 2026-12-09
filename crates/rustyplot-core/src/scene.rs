@@ -317,7 +317,7 @@ impl LineSeries {
     }
 
     /// Index of the marker closest to a pixel position, within `max_px`.
-    /// Always `None` when this series has no markers: a bare stroked line is
+    /// Only points that show a marker can be picked: a bare stroked line is
     /// not itself pickable in v1, the same way only points (not some
     /// interpolated nearest-segment position) are pickable on a scatter.
     pub fn nearest(
@@ -328,9 +328,6 @@ impl LineSeries {
         vp: Viewport,
         max_px: f32,
     ) -> Option<(usize, f32)> {
-        if self.marker.is_none() {
-            return None;
-        }
         nearest_point(&self.x, &self.y, |i| self.marker_at(i).is_some(), px, py, view, vp, max_px)
     }
 }
@@ -531,6 +528,29 @@ mod tests {
         assert!(s.marker_at(0).is_some() && s.marker_at(1).is_none());
         s.masked.as_mut().unwrap().color = Some([1.0; 4]);
         assert!(s.marker_at(1).is_some());
+    }
+
+    #[test]
+    fn masked_only_markers_are_pickable_and_hidden_outliers_do_not_count() {
+        use crate::artist::Artist;
+        let nan = f32::NAN;
+        let make = |marker: Option<MarkerStyle>| {
+            let mut s = LineSeries { masked: None, x: vec![0.0, 1.0, 2.0], y: vec![0.0, nan, 100.0], color: [0.0; 4], line: None, marker: Some(Marker { style: MarkerStyle::Circle, size: 4.0 }) };
+            s.reveal_masked(&[], &[nan, 1.0, nan], MaskedLine { color: None, width: None, style: None, marker, flags: vec![] });
+            s
+        };
+        // The marker is hidden on the masked point, so it stretches nothing.
+        let mut line = make(None);
+        line.y[1] = 1000.0;
+        assert_eq!(Artist::Line(line).bounds().1, Some((0.0, 100.0)));
+        // Without a base marker only the masked point shows one, and is pickable.
+        let mut only = make(Some(MarkerStyle::Circle));
+        only.marker = None;
+        assert!(only.marker_at(1).is_some() && only.marker_at(0).is_none());
+        let view = View2d::new(-1.0, 3.0, -1.0, 3.0);
+        let vp = Viewport::new(100.0, 100.0);
+        let (px, py) = view.data_to_screen(1.0, 1.0, vp);
+        assert_eq!(only.nearest(px, py, &view, vp, 5.0).map(|h| h.0), Some(1));
     }
 
     #[test]

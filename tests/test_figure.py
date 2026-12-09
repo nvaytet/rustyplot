@@ -1103,3 +1103,14 @@ def test_masked_step_carries_the_staircase_of_the_data_under_the_mask():
     np.testing.assert_array_equal(from_bytes(buffers["under_x"]), [0, 1, 1, 2, 2, 3])
     s.y = [1, 2, 3]
     assert "under_y" not in artists(fig, "line")[0]["buffers"]
+
+
+def test_packed_masked_xy_keeps_the_data_under_the_mask():
+    fig, ax = rp.subplots()
+    line = ax.plot([0, 1, 2], [0, 1, 2], masked={"color": "red"})
+    step = ax.step([0, 1, 2], [0, 1, 2], masked={"color": "red"})
+    points = np.ma.masked_array([[0, 1], [1, 99], [2, 3]], mask=[[0, 0], [0, 1], [0, 0]])
+    for artist in (line, step):
+        artist.xy = points
+    assert 99.0 in from_bytes(artists(fig, "line")[0]["buffers"]["under_y"])
+    assert 99.0 in from_bytes(artists(fig, "line")[1]["buffers"]["under_y"])

@@ -84,7 +84,12 @@ def under_of(x, y, xy) -> tuple:
     for `x` and `y`: an array, `None` (nothing masked), or `_UNSET` for a
     coordinate that was not assigned and so keeps what it had."""
     if xy is not None:
-        pair = xy if isinstance(xy, (tuple, list)) and len(xy) == 2 else (None, None)
+        if isinstance(xy, np.ma.MaskedArray) and xy.ndim == 2 and xy.shape[1] == 2:
+            pair = (xy[:, 0], xy[:, 1])
+        elif isinstance(xy, (tuple, list)) and len(xy) == 2:
+            pair = xy
+        else:
+            pair = (None, None)
         return underlying(pair[0]), underlying(pair[1])
     return (underlying(x) if x is not None else _UNSET, underlying(y) if y is not None else _UNSET)
 

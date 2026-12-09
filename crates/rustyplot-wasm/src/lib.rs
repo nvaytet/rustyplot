@@ -278,6 +278,16 @@ impl Plot {
             marker,
         };
         if let Some(style) = masked {
+            series.validate().map_err(|e| JsError::new(&e.to_string()))?;
+            for (name, under) in [("under_x", under_x), ("under_y", under_y)] {
+                if !under.is_empty() && under.len() != series.len() {
+                    return Err(JsError::new(&format!(
+                        "`{name}` has {} elements but the line has {} points",
+                        under.len(),
+                        series.len()
+                    )));
+                }
+            }
             series.reveal_masked(under_x, under_y, style);
         }
         self.set_artist(

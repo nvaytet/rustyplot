@@ -238,6 +238,14 @@ fn stroke_at(l: &LineSeries, line: &Line, i: usize) -> Stroke {
     }
 }
 
+/// Whether vertex `i` of a line gets a round join. Not where the style
+/// changes: a disc there would paint over the neighbouring half-segment,
+/// which belongs to the other style.
+fn needs_join(l: &LineSeries, i: usize) -> bool {
+    let differs = |n: usize| n < l.len() && is_plotted(l.x[n], l.y[n]) && l.is_masked(n) != l.is_masked(i);
+    !(i > 0 && differs(i - 1) || differs(i + 1))
+}
+
 /// Write `instances` into `buffer`, reusing the existing allocation when it
 /// is large enough and reallocating only when it is not. Returns the new
 /// capacity (in instances).
@@ -910,7 +918,7 @@ impl Renderer {
                 };
                 for i in (0..l.len()).filter(|&i| is_plotted(l.x[i], l.y[i])) {
                     let stroke = stroke_at(l, line, i);
-                    if stroke.dashed {
+                    if stroke.dashed || !needs_join(l, i) {
                         continue;
                     }
                     instances.push(PointInstance {
@@ -1542,6 +1550,16 @@ mod tests {
         assert_eq!((s[0].end, s[1].start), ([0.5, 0.5], [0.5, 0.5]));
         // The dash phase runs on unbroken through the split.
         assert_eq!((s[0].end_t, s[1].start_t, s[2].start_t), (s[1].start_t, s[0].end_t, s[1].end_t));
+    }
+
+    #[test]
+    fn no_round_join_is_drawn_where_the_style_changes() {
+        let style = MaskedLine { color: None, width: Some(1.0), style: None, marker: None, flags: vec![] };
+        let l = masked_series(vec![0.0; 5], vec![false, false, true, false, false], style);
+        let joined: Vec<bool> = (0..5).map(|i| needs_join(&l, i)).collect();
+        // Vertices 1 and 3 border the masked point, and 2 is the masked point
+        // itself with unmasked neighbours: only the ends are in a uniform run.
+        assert_eq!(joined, [true, false, false, false, true]);
     }
 
     #[test]
