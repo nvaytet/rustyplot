@@ -372,11 +372,14 @@ impl Renderer {
             .map_err(RenderError::NoDevice)?;
 
         let caps = surface.get_capabilities(&adapter);
+        // Colours in a scene are sRGB values, like every other plotting
+        // library's. A plain target stores them as given; an sRGB one would
+        // encode them a second time and wash everything out.
         let format = caps
             .formats
             .iter()
             .copied()
-            .find(|f| f.is_srgb())
+            .find(|f| !f.is_srgb())
             .unwrap_or(caps.formats[0]);
 
         let config = wgpu::SurfaceConfiguration {

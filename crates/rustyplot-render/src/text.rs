@@ -7,7 +7,7 @@
 //! self-contained (see `AGENTS.md`, "No npm").
 
 use glyphon::{
-    Attrs, Buffer, Cache, Color as TextColor, Family, FontSystem, Metrics, Resolution, Shaping,
+    Attrs, Buffer, Cache, Color as TextColor, ColorMode, Family, FontSystem, Metrics, Resolution, Shaping,
     SwashCache, TextArea, TextAtlas, TextBounds, TextRenderer, Viewport as TextViewport, fontdb,
 };
 use rustyplot_core::{Axes2d, Side};
@@ -67,11 +67,12 @@ impl TextPipeline {
         // format), so it is safe and cheap to share between both atlases.
         let cache = Cache::new(device);
         let viewport = TextViewport::new(device, &cache);
-        let mut atlas = TextAtlas::new(device, queue, &cache, format);
+        let mode = if format.is_srgb() { ColorMode::Accurate } else { ColorMode::Web };
+        let mut atlas = TextAtlas::with_color_mode(device, queue, &cache, format, mode);
         let renderer = TextRenderer::new(&mut atlas, device, wgpu::MultisampleState::default(), None);
 
         let ylabel_viewport = TextViewport::new(device, &cache);
-        let mut ylabel_atlas = TextAtlas::new(device, queue, &cache, format);
+        let mut ylabel_atlas = TextAtlas::with_color_mode(device, queue, &cache, format, mode);
         let ylabel_renderer =
             TextRenderer::new(&mut ylabel_atlas, device, wgpu::MultisampleState::default(), None);
 
