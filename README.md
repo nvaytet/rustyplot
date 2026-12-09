@@ -85,6 +85,13 @@ ax.plot(t, samples, line=None, marker={"style": "o"})
 `scatter()` behaves the same way: every call adds a new scatter artist, and it shares
 the colour cycle with `plot()`.
 
+### Masked data
+
+Any array argument may be a `numpy.ma` masked array. Masked entries are hidden: a line
+has a gap, a scatter point is skipped, and an image or heatmap cell is left empty.
+Autoscaling and colour limits ignore them, and so does click picking. NaN behaves the same
+way.
+
 ### Images
 
 `ax.image(z)` draws a 2-D array as equally sized pixels, like matplotlib's `imshow`:

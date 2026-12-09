@@ -23,6 +23,11 @@ def _as_array(data, name: str) -> np.ndarray:
             f"rustyplot does not accept {module} objects yet: {_PLANNED[module]} "
             f"for `{name}` instead."
         )
+    if isinstance(data, np.ma.MaskedArray):
+        # `np.asarray` would silently drop the mask. NaN is how masked entries
+        # travel: the renderer hides non-finite values, and range finding
+        # already skips them.
+        return np.ma.filled(data.astype(np.float64), np.nan)
     return np.asarray(data)
 
 

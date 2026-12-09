@@ -205,6 +205,12 @@ impl AxesGpu {
     }
 }
 
+/// Whether a point has a position to draw at. Masked data reaches the
+/// renderer as NaN, which would otherwise corrupt the vertices around it.
+fn is_plotted(x: f32, y: f32) -> bool {
+    x.is_finite() && y.is_finite()
+}
+
 /// Write `instances` into `buffer`, reusing the existing allocation when it
 /// is large enough and reallocating only when it is not. Returns the new
 /// capacity (in instances).
@@ -799,7 +805,11 @@ impl Renderer {
                     Some(values) => {
                         for i in 0..s.len() {
                             // A point without a value is skipped by giving it no area.
-                            let size = if values[i].is_finite() { s.size[i] } else { 0.0 };
+                            let size = if values[i].is_finite() && is_plotted(s.x[i], s.y[i]) {
+                                s.size[i]
+                            } else {
+                                0.0
+                            };
                             instances.push(PointInstance {
                                 center: [s.x[i], s.y[i]],
                                 size,
@@ -812,7 +822,7 @@ impl Renderer {
                         for i in 0..s.len() {
                             instances.push(PointInstance {
                                 center: [s.x[i], s.y[i]],
-                                size: s.size[i],
+                                size: if is_plotted(s.x[i], s.y[i]) { s.size[i] } else { 0.0 },
                                 color: s.color[i],
                                 value: 0.0,
                             });
@@ -838,7 +848,7 @@ impl Renderer {
                 let Some(marker) = &l.marker else {
                     continue;
                 };
-                for i in 0..l.len() {
+                for i in (0..l.len()).filter(|&i| is_plotted(l.x[i], l.y[i])) {
                     instances.push(PointInstance {
                         center: [l.x[i], l.y[i]],
                         size: marker.size,
@@ -863,7 +873,7 @@ impl Renderer {
                 if matches!(line.style, LineStyle::Dashed) {
                     continue;
                 }
-                for i in 0..l.len() {
+                for i in (0..l.len()).filter(|&i| is_plotted(l.x[i], l.y[i])) {
                     instances.push(PointInstance {
                         center: [l.x[i], l.y[i]],
                         size: line.width,
@@ -965,6 +975,10 @@ impl Renderer {
                 screen.push(axes.view.data_to_screen(l.x[i], l.y[i], vp));
             }
             for i in 1..l.len() {
+                // A masked (non-finite) point leaves a gap: no segment touches it.
+                if !(is_plotted(l.x[i - 1], l.y[i - 1]) && is_plotted(l.x[i], l.y[i])) {
+                    continue;
+                }
                 let (sx, sy) = screen[i - 1];
                 let (ex, ey) = screen[i];
                 let start_t = cumulative;
@@ -1397,5 +1411,29 @@ impl Backend for Renderer {
 
     fn draw(&mut self, scene: &Scene) -> Result<(), Self::Error> {
         self.render(scene)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rustyplot_core::{Line, LineSeries};
+
+    #[test]
+    fn a_masked_point_leaves_a_gap_in_the_line() {
+        let mut scene = Scene::new();
+        let nan = f32::NAN;
+        scene.primary_mut().push(LineSeries {
+            x: vec![0.0, 1.0, 2.0, 3.0, 4.0],
+            y: vec![0.0, 1.0, nan, 3.0, 4.0],
+            color: [0.0; 4],
+            line: Some(Line { width: 2.0, style: LineStyle::Solid }),
+            marker: None,
+        });
+        let segments = Renderer::build_line_instances(scene.primary());
+        // 0-1 and 3-4 survive; 1-2 and 2-3 touch the masked point.
+        assert_eq!(segments.len(), 2);
+        assert!(segments.iter().all(|s| s.start.iter().chain(&s.end).all(|v| v.is_finite())));
+        assert!(segments.iter().all(|s| s.start_t.is_finite() && s.end_t.is_finite()));
     }
 }

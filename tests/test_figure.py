@@ -874,3 +874,21 @@ def test_changing_only_the_mapping_keeps_the_values_already_sent():
     np.testing.assert_allclose(pts.color, np.arange(5))
     pts.y = np.zeros(5)
     np.testing.assert_allclose(pts.color, np.arange(5))
+
+
+def test_masked_arrays_reach_the_renderer_as_nan():
+    fig, ax = rp.subplots()
+    y = np.ma.masked_array([1.0, 2.0, 3.0], mask=[False, True, False])
+    line = ax.plot([0, 1, 2], y)
+    pts = ax.scatter([0, 1, 2], y)
+    img = ax.image(np.ma.masked_array(np.arange(6.0).reshape(2, 3), mask=[[0, 0, 1], [0, 0, 0]]))
+    np.testing.assert_array_equal(np.isnan(line.y), [False, True, False])
+    np.testing.assert_array_equal(np.isnan(pts.y), [False, True, False])
+    np.testing.assert_array_equal(np.isnan(img.z), [[False, False, True], [False] * 3])
+
+
+def test_masked_integer_arrays_are_accepted():
+    fig, ax = rp.subplots()
+    values = np.ma.masked_array([1, 2, 3], mask=[False, True, False])
+    pts = ax.scatter([0, 1, 2], [0, 1, 2], color=values)
+    np.testing.assert_array_equal(np.isnan(pts.color), [False, True, False])
