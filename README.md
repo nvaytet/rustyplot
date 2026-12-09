@@ -118,7 +118,8 @@ img.z = next_frame      # re-uploads the values only
 
 `z` is `(ny, nx)`. The default `origin="lower"` puts row 0 at the bottom with y pointing
 up; `origin="upper"` puts it at the top. Neither inverts the axis. The default extent puts
-pixel centres on integers. Colormaps: viridis, gray, plasma, magma, inferno, coolwarm.
+pixel centres on integers. Colormaps: every matplotlib name (`"Greys"`, `"RdBu"`, `"turbo"`, ...) and its `_r`
+reversal, regenerated from matplotlib by `tools/gen_colormaps.py`.
 NaN and infinite values are drawn transparent. RGB(A) data and hover readout are not implemented yet, and an image
 larger than the GPU's texture limit is rejected with a message.
 

@@ -539,7 +539,7 @@ def test_image_adds_an_artist_with_default_extent_and_binary_z():
         ({"z": np.zeros((0, 3))}, "empty"),
         ({"z": np.zeros((2, 2)), "extent": (1, 0, 0, 1)}, "origin='upper'"),
         ({"z": np.zeros((2, 2)), "origin": "top"}, "lower, upper"),
-        ({"z": np.zeros((2, 2)), "cmap": "jet"}, "viridis"),
+        ({"z": np.zeros((2, 2)), "cmap": "nope"}, "viridis"),
         ({"z": np.zeros((2, 2)), "vmin": 2, "vmax": 1}, "less than"),
     ],
 )
@@ -952,3 +952,14 @@ def test_masked_image_and_heatmap_keep_the_data_under_the_mask():
     img.z = np.arange(6.0).reshape(2, 3)
     assert "masked" not in artists(fig, "image")[0]["buffers"]
     assert img.masked == {"color": (1.0, 0.0, 0.0, 1.0)}
+
+
+def test_any_matplotlib_colormap_and_its_reversal_is_accepted():
+    fig, ax = rp.subplots()
+    img = ax.image(np.arange(4.0).reshape(2, 2), cmap="Greys")
+    img.cmap = "viridis_r"
+    ax.scatter([0, 1], [0, 1], color=np.arange(2.0), cmap="RdBu_r", masked={"cmap": "Greys"})
+    with pytest.raises(ValueError, match="Did you mean 'viridis'"):
+        img.cmap = "Viridis"
+    with pytest.raises(ValueError, match="append `_r`"):
+        ax.image(np.zeros((2, 2)), cmap="nope")

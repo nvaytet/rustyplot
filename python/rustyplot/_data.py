@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from ._colormap_names import COLORMAPS
+
 # Libraries we intend to support natively later, detected to give a useful error now.
 _PLANNED = {
     "pandas": "pass `series.to_numpy()`",
@@ -63,7 +65,7 @@ def to_masked_fields(masked) -> dict:
     if "color" in masked:
         return {"color": [float(c) for c in to_colors(masked["color"], 1).ravel()], "cmap": ""}
     if "cmap" in masked:
-        return {"color": [], "cmap": check_choice(masked["cmap"], COLORMAPS, "colormap")}
+        return {"color": [], "cmap": check_cmap(masked["cmap"])}
     return {"color": [], "cmap": ""}
 
 
@@ -101,8 +103,6 @@ def to_float32(data, name: str) -> np.ndarray:
     return np.ascontiguousarray(array, dtype=np.float32)
 
 
-# Mirrors `Colormap::ALL` in rustyplot-core; the renderer holds the tables.
-COLORMAPS = ("viridis", "gray", "plasma", "magma", "inferno", "coolwarm")
 ORIGINS = ("lower", "upper")
 
 
@@ -251,6 +251,19 @@ def check_choice(value: str, choices: tuple[str, ...], name: str) -> str:
     if value not in choices:
         raise ValueError(f"unknown {name} {value!r}; available: {', '.join(choices)}.")
     return value
+
+
+def check_cmap(name, label: str = "colormap") -> str:
+    """`name` if it is a known colormap: any of matplotlib's, plus its `_r` reversal."""
+    if name not in COLORMAPS:
+        base = [c for c in COLORMAPS if not c.endswith("_r")]
+        near = [c for c in COLORMAPS if isinstance(name, str) and c.lower() == name.lower()]
+        hint = f" Did you mean {near[0]!r}?" if near else ""
+        raise ValueError(
+            f"unknown {label} {name!r}.{hint} Available: {', '.join(base)}; "
+            "append `_r` to any of them to reverse it."
+        )
+    return name
 
 
 def check_clim(vmin, vmax) -> tuple[float | None, float | None]:

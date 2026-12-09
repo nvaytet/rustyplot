@@ -9,7 +9,7 @@ use rustyplot_core::{
 };
 use wgpu::util::DeviceExt;
 
-/// Rows of 256 sRGBA bytes, in the order of `Colormap::ALL`. Regenerate with
+/// Rows of 256 sRGBA bytes, in the order of `Colormap::all()`. Regenerate with
 /// `tools/gen_colormaps.py`.
 const COLORMAPS: &[u8] = include_bytes!("colormaps.bin");
 const LUT_WIDTH: u32 = 256;
@@ -699,6 +699,13 @@ pub(crate) mod tests {
     fn lut(cmap: Colormap, t: usize) -> [u8; 4] {
         let o = (cmap.index() as usize * 256 + t) * 4;
         COLORMAPS[o..o + 4].try_into().unwrap()
+    }
+
+    #[test]
+    fn the_table_has_a_row_per_colormap_and_reversals_mirror_their_map() {
+        assert_eq!(COLORMAPS.len(), Colormap::all().count() * 256 * 4);
+        let (greys, reversed) = (Colormap::from_name("Greys").unwrap(), Colormap::from_name("Greys_r").unwrap());
+        assert!(close(lut(greys, 0), lut(reversed, 255)) && close(lut(greys, 255), lut(reversed, 0)));
     }
 
     fn close(a: [u8; 4], b: [u8; 4]) -> bool {

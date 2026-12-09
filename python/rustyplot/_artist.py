@@ -16,10 +16,10 @@ from __future__ import annotations
 import numpy as np
 
 from ._data import (
-    COLORMAPS,
     ORIGINS,
     check_choice,
     check_clim,
+    check_cmap,
     from_bytes,
     to_colors,
     to_extent,
@@ -58,7 +58,7 @@ def scatter_mapping(props: dict, passed: dict, mapped: bool) -> dict:
     colour-by-value are dropped.
     """
     merged = {**props, **passed}
-    cmap = check_choice(merged["cmap"], COLORMAPS, "colormap")
+    cmap = check_cmap(merged["cmap"])
     vmin, vmax = check_clim(merged["vmin"], merged["vmax"])
     if not mapped:
         if passed.get("vmin") is not None or passed.get("vmax") is not None:
@@ -454,7 +454,7 @@ class ImageArtist(ScalarFieldArtist):
         )
         new_extent = to_extent(extent_arg, nx, ny)
         new_origin = old["origin"] if origin is unset else check_choice(origin, ORIGINS, "origin")
-        new_cmap = old["cmap"] if cmap is unset else check_choice(cmap, COLORMAPS, "cmap")
+        new_cmap = old["cmap"] if cmap is unset else check_cmap(cmap, "cmap")
         new_vmin, new_vmax = check_clim(
             old["vmin"] if vmin is unset else vmin,
             old["vmax"] if vmax is unset else vmax,
@@ -553,7 +553,7 @@ class HeatmapArtist(ScalarFieldArtist):
                 ny,
             )
             buffers = {"x": xs.tobytes(), "y": ys.tobytes()}
-        new_cmap = old["cmap"] if cmap is unset else check_choice(cmap, COLORMAPS, "cmap")
+        new_cmap = old["cmap"] if cmap is unset else check_cmap(cmap, "cmap")
         new_vmin, new_vmax = check_clim(
             old["vmin"] if vmin is unset else vmin,
             old["vmax"] if vmax is unset else vmax,

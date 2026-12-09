@@ -14,10 +14,10 @@ from ._artist import (
     scatter_masked,
 )
 from ._data import (
-    COLORMAPS,
     ORIGINS,
     check_choice,
     check_clim,
+    check_cmap,
     to_colors,
     to_extent,
     to_colorbar_side,
@@ -182,7 +182,8 @@ class Axes:
         puts it at the bottom with y increasing upward, `"upper"` at the top,
         as a photograph is stored. Neither inverts the y axis.
 
-        Colormaps: viridis, gray, plasma, magma, inferno, coolwarm.
+        `cmap` is any matplotlib colormap name, e.g. `"Greys"` or `"RdBu"`;
+        append `_r` to reverse it (`"viridis_r"`).
 
         Returns a handle whose data and style stay mutable:
 
@@ -200,7 +201,7 @@ class Axes:
         ny, nx = data.shape
         resolved_extent = to_extent(extent, nx, ny)
         check_choice(origin, ORIGINS, "origin")
-        check_choice(cmap, COLORMAPS, "cmap")
+        check_cmap(cmap, "cmap")
         vmin, vmax = check_clim(vmin, vmax)
         artist_id = self._figure._add_artist(
             self._index,
@@ -327,7 +328,7 @@ class Axes:
         mask_props = to_masked_fields(masked)
         ny, nx = data.shape
         xs, ys, coord_shape = to_heatmap_coords(x, y, nx, ny)
-        check_choice(cmap, COLORMAPS, "cmap")
+        check_cmap(cmap, "cmap")
         vmin, vmax = check_clim(vmin, vmax)
         artist_id = self._figure._add_artist(
             self._index,
