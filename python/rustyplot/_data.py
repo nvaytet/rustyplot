@@ -104,6 +104,47 @@ def to_float32(data, name: str) -> np.ndarray:
     return np.ascontiguousarray(array, dtype=np.float32)
 
 
+STEP_WHERE = ("pre", "post", "mid")
+
+
+def step_vertices(xs: np.ndarray, ys: np.ndarray, where: str | None) -> tuple[np.ndarray, np.ndarray]:
+    """The staircase polyline for a step plot, as float32 `(x, y)`.
+
+    `len(xs) == len(ys) + 1` means `xs` are bin edges: `ys[i]` holds between
+    `xs[i]` and `xs[i + 1]`, and there is no choice to make, so `where` must
+    be `None`. With `len(xs) == len(ys)`, `where` follows matplotlib:
+    `"pre"` holds `ys[i]` back to `xs[i - 1]`, `"post"` on to `xs[i + 1]`,
+    and `"mid"` changes halfway between neighbours.
+    """
+    nx, ny = xs.size, ys.size
+    if nx == ny + 1:
+        if where is not None:
+            raise ValueError(
+                f"`x` has {nx} elements and `y` has {ny}, so `x` holds bin edges and the "
+                f"steps are fully determined; drop `where={where!r}`. (Pass {ny} x values "
+                "to place the steps with `where` instead.)"
+            )
+        x2 = np.repeat(xs, 2)[1:-1]
+        y2 = np.repeat(ys, 2)
+    elif nx == ny:
+        where = check_choice("pre" if where is None else where, STEP_WHERE, "`where`")
+        x2 = np.repeat(xs, 2)
+        y2 = np.repeat(ys, 2)
+        if where == "pre":
+            x2, y2 = x2[:-1], y2[1:]
+        elif where == "post":
+            x2, y2 = x2[1:], y2[:-1]
+        else:
+            mid = np.repeat((xs[:-1].astype(np.float64) + xs[1:]) / 2, 2)
+            x2 = np.concatenate(([xs[0]], mid, [xs[-1]]))
+    else:
+        raise ValueError(
+            f"`x` has {nx} elements and `y` has {ny}; a step plot needs {ny} x values "
+            f"(step positions, placed with `where`) or {ny + 1} (bin edges)."
+        )
+    return np.ascontiguousarray(x2, dtype=np.float32), np.ascontiguousarray(y2, dtype=np.float32)
+
+
 ORIGINS = ("lower", "upper")
 
 

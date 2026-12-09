@@ -25,6 +25,8 @@ from ._data import (
     to_extent,
     to_float32,
     format_size,
+    STEP_WHERE,
+    step_vertices,
     to_masked_fields,
     to_masked_line,
     underlying,
@@ -397,6 +399,69 @@ class LineArtist(PointsArtist):
     @masked.setter
     def masked(self, value) -> None:
         self.set(masked=value)
+
+
+class StepArtist(LineArtist):
+    """A step line, returned by [`Axes.step`][rustyplot.Axes.step].
+
+    `x` and `y` are the data as given; the staircase drawn from them is
+    rebuilt on every write, so assigning `s.y = new_y` just works.
+    """
+
+    _STYLE_KEYS = ("masked", "where")
+
+    def __init__(self, figure, artist_id: int, xs: np.ndarray, ys: np.ndarray, where: str | None) -> None:
+        super().__init__(figure, artist_id)
+        self._xs, self._ys, self._where = xs, ys, where
+
+    def _read_xy(self) -> tuple[np.ndarray, np.ndarray]:
+        frozen = [np.frombuffer(a.tobytes(), dtype=np.float32) for a in (self._xs, self._ys)]
+        return frozen[0], frozen[1]
+
+    @property
+    def where(self) -> str | None:
+        """`"pre"`, `"post"` or `"mid"`; `None` while `x` holds bin edges."""
+        return None if self._xs.size == self._ys.size + 1 else self._where or "pre"
+
+    @where.setter
+    def where(self, value) -> None:
+        self.set(where=value)
+
+    def set(self, **kwargs) -> "StepArtist":
+        """Change several properties in one update, and so one redraw.
+
+        >>> s.set(x=new_x, y=new_y, where="post")
+        """
+        xy = kwargs.pop("xy", None)
+        x = kwargs.pop("x", None)
+        y = kwargs.pop("y", None)
+        where = kwargs.pop("where", _UNSET)
+        if xy is not None and (x is not None or y is not None):
+            raise ValueError("pass either `xy` or `x`/`y`, not both; `xy` already carries both coordinates.")
+        unknown = set(kwargs) - {"masked"}
+        if unknown:
+            raise TypeError(
+                f"unexpected keyword argument(s) {', '.join(sorted(unknown))} for a step artist; "
+                "supported: x, y, xy, where, masked."
+            )
+        if xy is not None:
+            raise ValueError(
+                "`xy` needs as many x values as y, which cannot express bin edges; "
+                "assign `x` and `y` with `.set(x=..., y=...)`."
+            )
+        xs = to_float32(x, "x") if x is not None else self._xs
+        ys = to_float32(y, "y") if y is not None else self._ys
+        new_where = self._where if where is _UNSET else where
+        if new_where is not None:
+            check_choice(new_where, STEP_WHERE, "`where`")
+        # Assigning `where` is only meaningful with centres; edges get None.
+        effective = None if xs.size == ys.size + 1 else new_where
+        if xs.size == ys.size + 1 and where is not _UNSET and where is not None:
+            effective = where  # let step_vertices explain why this is rejected
+        x2, y2 = step_vertices(xs, ys, effective)
+        LineArtist._write(self, x2, y2, **kwargs)
+        self._xs, self._ys, self._where = xs, ys, new_where
+        return self
 
 
 class ScalarFieldArtist(ColorMapped, Artist):

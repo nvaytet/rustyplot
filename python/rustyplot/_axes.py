@@ -9,6 +9,7 @@ from ._artist import (
     HeatmapArtist,
     ImageArtist,
     LineArtist,
+    StepArtist,
     ScatterArtist,
     point_colour_buffers,
     scatter_mapping,
@@ -16,6 +17,7 @@ from ._artist import (
 )
 from ._data import (
     ORIGINS,
+    step_vertices,
     check_choice,
     check_clim,
     check_cmap,
@@ -391,9 +393,45 @@ class Axes:
         ys = to_float32(y, "y")
         if xs.size != ys.size:
             raise ValueError(f"`x` has {xs.size} elements but `y` has {ys.size}.")
+        artist_id = self._add_line("plot", xs, ys, line, marker, color, masked)
+        return LineArtist(self._figure, artist_id)
+
+    def step(
+        self,
+        x,
+        y,
+        where: str | None = None,
+        line: dict | bool = True,
+        color=None,
+        masked: dict | None = None,
+    ) -> StepArtist:
+        """Draw `y` as a staircase over `x`.
+
+        With as many `x` as `y`, `where` says how `y[i]` relates to `x[i]`,
+        as in matplotlib: `"pre"` (the default) holds it back to the previous
+        x, `"post"` on to the next, `"mid"` changes halfway between. With one
+        more `x` than `y`, `x` holds bin edges, `y[i]` fills the bin between
+        `x[i]` and `x[i + 1]`, and `where` must be left out.
+
+        Styled like [`plot`][rustyplot.Axes.plot] (`line`, `color`, `masked`,
+        and the colour cycle), without markers. The handle keeps your `x`
+        and `y`, so assigning either redraws the staircase:
+
+        >>> s = ax.step(edges, counts)
+        >>> s.y = new_counts
+        """
+        xs = to_float32(x, "x")
+        ys = to_float32(y, "y")
+        x2, y2 = step_vertices(xs, ys, where)
+        artist_id = self._add_line("step", x2, y2, line, None, color, masked)
+        return StepArtist(self._figure, artist_id, xs, ys, where)
+
+    def _add_line(self, name: str, xs, ys, line, marker, color, masked) -> int:
         width, style, line_color = _parse_line(line)
         marker_style, marker_size = _parse_marker(marker)
         if not style and not marker_style:
+            if name == "step":
+                raise ValueError("`step()` draws only a line; drop `line=None`, or use `plot()` for markers.")
             raise ValueError(
                 "`plot()` was given `line=None` and no `marker`, so there is nothing to "
                 "draw; drop `line=None` for a solid line, or pass `marker={'style': 'o'}`."
@@ -421,7 +459,7 @@ class Axes:
             },
             {"x": xs.tobytes(), "y": ys.tobytes(), "color": colors.tobytes()},
         )
-        return LineArtist(self._figure, artist_id)
+        return artist_id
 
     def _replaced(self, values: list, new_value) -> list:
         """A copy of `values` with this axes' entry replaced.

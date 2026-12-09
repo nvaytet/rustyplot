@@ -990,3 +990,63 @@ def test_html_colour_names_are_accepted_wherever_a_colour_is():
         ax.scatter([0, 1], [0, 1], color="mageta")
     with pytest.raises(ValueError, match="#rrggbb"):
         ax.scatter([0, 1], [0, 1], color="#12")
+
+
+def _drawn(fig, artist):
+    buffers = fig._artist_spec(artist._id)["buffers"]
+    return from_bytes(buffers["x"]), from_bytes(buffers["y"])
+
+
+@pytest.mark.parametrize(
+    "where, xs, ys",
+    [
+        ("pre", [0, 0, 1, 1, 2], [1, 2, 2, 3, 3]),
+        ("post", [0, 1, 1, 2, 2], [1, 1, 2, 2, 3]),
+        ("mid", [0, 0.5, 0.5, 1.5, 1.5, 2], [1, 1, 2, 2, 3, 3]),
+    ],
+)
+def test_step_where_matches_matplotlib(where, xs, ys):
+    fig, ax = rp.subplots()
+    s = ax.step([0, 1, 2], [1, 2, 3], where=where)
+    x2, y2 = _drawn(fig, s)
+    np.testing.assert_allclose(x2, xs)
+    np.testing.assert_allclose(y2, ys)
+
+
+def test_step_with_bin_edges_needs_no_where():
+    fig, ax = rp.subplots()
+    s = ax.step([0, 1, 3, 4], [5, 6, 7])
+    x2, y2 = _drawn(fig, s)
+    np.testing.assert_allclose(x2, [0, 1, 1, 3, 3, 4])
+    np.testing.assert_allclose(y2, [5, 5, 6, 6, 7, 7])
+    assert s.where is None
+    with pytest.raises(ValueError, match="bin edges"):
+        ax.step([0, 1, 3, 4], [5, 6, 7], where="post")
+    with pytest.raises(ValueError, match="3 x values"):
+        ax.step([0, 1, 2, 3, 4], [5, 6, 7])
+
+
+def test_step_handle_keeps_user_data_and_redraws_on_assignment():
+    fig, ax = rp.subplots()
+    s = ax.step([0, 1, 2], [1, 2, 3], where="post")
+    s.y = [3, 2, 1]
+    np.testing.assert_allclose(s.y, [3, 2, 1])
+    np.testing.assert_allclose(_drawn(fig, s)[1], [3, 3, 2, 2, 1])
+    s.set(x=[0, 1, 2, 4], y=[1, 2, 3])
+    assert s.where is None
+    np.testing.assert_allclose(_drawn(fig, s)[0], [0, 1, 1, 2, 2, 4])
+    s.set(x=[0, 1, 2], where="pre")
+    assert s.where == "pre"
+    with pytest.raises(ValueError, match="needs 1 x values"):
+        s.y = [1]
+    with pytest.raises(ValueError):
+        s.x[0] = 5
+
+
+def test_step_uses_the_colour_cycle_and_masked_gaps():
+    fig, ax = rp.subplots()
+    ax.plot([0, 1], [0, 1])
+    s = ax.step([0, 1, 2], np.ma.masked_array([1.0, 2.0, 3.0], mask=[0, 1, 0]))
+    assert np.isnan(_drawn(fig, s)[1]).sum() == 2
+    with pytest.raises(ValueError, match="only a line"):
+        ax.step([0, 1], [0, 1], line=None)

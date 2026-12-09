@@ -85,7 +85,15 @@ ax.plot(t, samples, line=None, marker={"style": "o"})
 `scatter()` behaves the same way: every call adds a new scatter artist, and it shares
 the colour cycle with `plot()`.
 
-### Masked data
+#### Step plots
+
+```python
+s = ax.step(x, y, where="post")     # "pre" (default), "post" or "mid", as in matplotlib
+s = ax.step(edges, counts)          # one more x than y: bin edges, no `where`
+s.y = new_counts                    # redraws; the handle keeps your x and y
+```
+
+## Masked data
 
 Any array argument may be a `numpy.ma` masked array. Masked entries are hidden: a line
 has a gap, a scatter point is skipped, and an image or heatmap cell is left empty.
