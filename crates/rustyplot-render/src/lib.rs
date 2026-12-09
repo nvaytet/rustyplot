@@ -238,6 +238,41 @@ fn stroke_at(l: &LineSeries, line: &Line, i: usize) -> Stroke {
     }
 }
 
+/// Error bars as solid segments, caps included. A cap has a fixed length in
+/// pixels, so it is converted to data units at the view current right now;
+/// `rebake_dash_phase` rebuilds it whenever the view changes, like dashes.
+/// The count depends on the data alone, which that in-place rewrite needs.
+fn push_error_bars(axes: &Axes2d, l: &LineSeries, out: &mut Vec<LineInstance>) {
+    let Some(e) = &l.errors else { return };
+    let vp = axes.rect.viewport();
+    let half_cap = e.cap / 2.0;
+    let cap_x = half_cap * axes.view.width() / vp.width;
+    let cap_y = half_cap * axes.view.height() / vp.height;
+    let mut push = |a: [f32; 2], b: [f32; 2], color: [f32; 4]| {
+        out.push(LineInstance { start: a, end: b, width: e.width, dashed: 0.0, color, start_t: 0.0, end_t: 0.0 });
+    };
+    for i in (0..l.len()).filter(|&i| is_plotted(l.x[i], l.y[i])) {
+        let (x, y) = (l.x[i], l.y[i]);
+        let color = e.color.unwrap_or(l.color_at(i));
+        if let Some((lo, hi)) = LineSeries::error_at(&e.x, i).filter(|(lo, hi)| lo + hi > 0.0) {
+            push([x - lo, y], [x + hi, y], color);
+            if e.cap > 0.0 {
+                for end in [x - lo, x + hi] {
+                    push([end, y - cap_y], [end, y + cap_y], color);
+                }
+            }
+        }
+        if let Some((lo, hi)) = LineSeries::error_at(&e.y, i).filter(|(lo, hi)| lo + hi > 0.0) {
+            push([x, y - lo], [x, y + hi], color);
+            if e.cap > 0.0 {
+                for end in [y - lo, y + hi] {
+                    push([x - cap_x, end], [x + cap_x, end], color);
+                }
+            }
+        }
+    }
+}
+
 /// Whether vertex `i` of a line gets a round join. Not where the style
 /// changes: a disc there would paint over the neighbouring half-segment,
 /// which belongs to the other style.
@@ -1010,6 +1045,7 @@ impl Renderer {
     fn build_line_instances(axes: &Axes2d) -> Vec<LineInstance> {
         let mut line_instances: Vec<LineInstance> = Vec::new();
         for l in axes.lines() {
+            push_error_bars(axes, l, &mut line_instances);
             let Some(line) = &l.line else {
                 continue;
             };
@@ -1510,6 +1546,7 @@ mod tests {
         let mut scene = Scene::new();
         let nan = f32::NAN;
         scene.primary_mut().push(LineSeries {
+            errors: None,
             masked: None,
             x: vec![0.0, 1.0, 2.0, 3.0, 4.0],
             y: vec![0.0, 1.0, nan, 3.0, 4.0],
@@ -1526,6 +1563,7 @@ mod tests {
 
     fn masked_series(y: Vec<f32>, flags: Vec<bool>, style: MaskedLine) -> LineSeries {
         LineSeries {
+            errors: None,
             masked: Some(MaskedLine { flags, ..style }),
             x: (0..y.len()).map(|i| i as f32).collect(),
             y,
@@ -1560,6 +1598,36 @@ mod tests {
         // Vertices 1 and 3 border the masked point, and 2 is the masked point
         // itself with unmasked neighbours: only the ends are in a uniform run.
         assert_eq!(joined, [true, false, false, false, true]);
+    }
+
+    #[test]
+    fn error_bars_have_caps_of_fixed_pixel_size_and_skip_nan_errors() {
+        use rustyplot_core::{ErrorBars, ErrorRange};
+        let mut scene = Scene::new();
+        let nan = f32::NAN;
+        scene.primary_mut().push(LineSeries {
+            errors: Some(ErrorBars {
+                x: None,
+                y: Some(ErrorRange { lower: vec![1.0, 1.0, nan], upper: vec![2.0, 0.0, nan] }),
+                width: 1.0,
+                color: None,
+                cap: 8.0,
+            }),
+            masked: None,
+            x: vec![0.0, 1.0, 2.0],
+            y: vec![5.0, 5.0, 5.0],
+            color: [0.0, 0.0, 1.0, 1.0],
+            line: None,
+            marker: None,
+        });
+        let axes = scene.primary();
+        let bars = Renderer::build_line_instances(axes);
+        // Point 0: bar and two caps; point 1: lower 1, upper 0, still a bar; point 2: NaN, none.
+        assert_eq!(bars.len(), 6);
+        assert_eq!((bars[0].start, bars[0].end), ([0.0, 4.0], [0.0, 7.0]));
+        let vp = axes.rect.viewport();
+        let cap_px = (bars[1].end[0] - bars[1].start[0]) / axes.view.width() * vp.width;
+        assert!((cap_px - 8.0).abs() < 1e-3, "{cap_px}");
     }
 
     #[test]

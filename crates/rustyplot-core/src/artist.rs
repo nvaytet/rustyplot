@@ -39,10 +39,24 @@ impl Artist {
     pub fn bounds(&self) -> (Option<(f32, f32)>, Option<(f32, f32)>) {
         let shown: Vec<(f32, f32)> = match self {
             Self::Scatter(s) => (0..s.len()).filter(|&i| s.is_visible(i)).map(|i| (s.x[i], s.y[i])).collect(),
-            Self::Line(l) => (0..l.len())
-                .filter(|&i| l.x[i].is_finite() && l.y[i].is_finite() && (l.line.is_some() || l.marker_at(i).is_some()))
-                .map(|i| (l.x[i], l.y[i]))
-                .collect(),
+            Self::Line(l) => {
+                let mut pts = Vec::new();
+                for i in (0..l.len()).filter(|&i| l.x[i].is_finite() && l.y[i].is_finite()) {
+                    if l.line.is_some() || l.marker_at(i).is_some() {
+                        pts.push((l.x[i], l.y[i]));
+                    }
+                    // Bars count too, as in matplotlib.
+                    if let Some(e) = &l.errors {
+                        if let Some((lo, hi)) = LineSeries::error_at(&e.x, i) {
+                            pts.extend([(l.x[i] - lo, l.y[i]), (l.x[i] + hi, l.y[i])]);
+                        }
+                        if let Some((lo, hi)) = LineSeries::error_at(&e.y, i) {
+                            pts.extend([(l.x[i], l.y[i] - lo), (l.x[i], l.y[i] + hi)]);
+                        }
+                    }
+                }
+                pts
+            }
             Self::Image(_) | Self::Heatmap(_) => {
                 let (x, y) = self.fill_bounds().expect("grids have bounds");
                 return (Some(x), Some(y));

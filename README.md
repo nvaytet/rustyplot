@@ -93,6 +93,20 @@ s = ax.step(edges, counts)          # one more x than y: bin edges, no `where`
 s.y = new_counts                    # redraws; the handle keeps your x and y
 ```
 
+## Error bars
+
+Error bars belong to the line, so they update with it:
+
+```python
+l = ax.plot(x, y, yerr=sigma, xerr=(lower, upper), errorbars={"cap": 4})
+l.yerr = new_sigma          # a number, an array, or a (lower, upper) tuple
+```
+
+A number is the same error everywhere, an array gives one per point, and a
+tuple is asymmetric. NaN draws no bar. `errorbars` takes `width`, `cap` (in
+pixels, default 0) and `color` (default: the line's). The axes autoscale to
+include the bars, and `line=None` draws bars alone.
+
 ## Masked data
 
 Any array argument may be a `numpy.ma` masked array. Masked entries are hidden: a line

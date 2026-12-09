@@ -27,6 +27,8 @@ from ._data import (
     format_size,
     STEP_WHERE,
     step_expand,
+    to_errorbars,
+    to_errors,
     to_masked_fields,
     to_masked_line,
     underlying,
@@ -392,23 +394,85 @@ class ScatterArtist(ColorMapped, PointsArtist):
 class LineArtist(PointsArtist):
     """One line, returned by [`Axes.plot`][rustyplot.Axes.plot]."""
 
-    _STYLE_KEYS = ("masked",)
+    _STYLE_KEYS = ("masked", "xerr", "yerr", "errorbars")
     _TRACKS_UNDER = True
 
-    def _write(self, xs: np.ndarray, ys: np.ndarray, masked=_UNSET, under=(_UNSET, _UNSET)) -> None:
-        props = None
+    def _write(
+        self,
+        xs: np.ndarray,
+        ys: np.ndarray,
+        masked=_UNSET,
+        under=(_UNSET, _UNSET),
+        xerr=_UNSET,
+        yerr=_UNSET,
+        errorbars=_UNSET,
+    ) -> None:
+        props = {}
         if masked is not _UNSET:
-            props = {"masked": to_masked_line(masked)}
+            props["masked"] = to_masked_line(masked)
             if (props["masked"]["style"] or props["masked"]["width"]) and not self._spec()["props"]["style"]:
                 raise ValueError(NO_STROKE_FOR_MASKED_STYLE)
+        if errorbars is not _UNSET:
+            props["errorbars"] = to_errorbars(errorbars)
         buffers = {"x": xs.tobytes(), "y": ys.tobytes()}
         drop = []
+        stored = self._spec()["buffers"]
+        for axis, new in (("x", xerr), ("y", yerr)):
+            names = (f"{axis}err_lower", f"{axis}err_upper")
+            if new is None:
+                drop.extend(names)
+            elif new is not _UNSET:
+                for name, side in zip(names, to_errors(new, xs.size, f"{axis}err")):
+                    buffers[name] = side.tobytes()
+            elif names[0] in stored and len(stored[names[0]]) != 4 * xs.size:
+                raise ValueError(
+                    f"`{axis}err` has {len(stored[names[0]]) // 4} elements but the line now has "
+                    f"{xs.size} points; pass the new `{axis}err` in the same `set()` call."
+                )
         for name, data in zip(("under_x", "under_y"), under):
             if data is None:
                 drop.append(name)
             elif data is not _UNSET:
                 buffers[name] = data.tobytes()
-        self._figure._update_artist(self._id, props=props, buffers=buffers, drop_buffers=tuple(drop))
+        self._figure._update_artist(self._id, props=props or None, buffers=buffers, drop_buffers=tuple(drop))
+
+    def _errors(self, axis: str):
+        buffers = self._spec()["buffers"]
+        if f"{axis}err_lower" not in buffers:
+            return None
+        lower, upper = (from_bytes(buffers[f"{axis}err_{side}"]) for side in ("lower", "upper"))
+        return lower if np.array_equal(lower, upper, equal_nan=True) else (lower, upper)
+
+    @property
+    def xerr(self):
+        """Horizontal error bar sizes, or `None`: a read-only array when
+        symmetric, a `(lower, upper)` tuple of arrays otherwise. Assign a
+        number, an array, or a tuple to change them, `None` to remove them."""
+        return self._errors("x")
+
+    @xerr.setter
+    def xerr(self, value) -> None:
+        self.set(xerr=value)
+
+    @property
+    def yerr(self):
+        """Vertical error bar sizes; see [`xerr`][rustyplot.LineArtist.xerr]."""
+        return self._errors("y")
+
+    @yerr.setter
+    def yerr(self, value) -> None:
+        self.set(yerr=value)
+
+    @property
+    def errorbars(self) -> dict:
+        """Error bar style: `width`, `cap` (in pixels) and `color`, which is
+        `None` while the bars follow the line."""
+        wire = self._spec()["props"]["errorbars"]
+        return {"width": wire["width"], "cap": wire["cap"], "color": tuple(wire["color"]) or None}
+
+    @errorbars.setter
+    def errorbars(self, value) -> None:
+        self.set(errorbars=value)
 
     @property
     def masked(self) -> dict | None:
@@ -437,7 +501,7 @@ class StepArtist(LineArtist):
     rebuilt on every write, so assigning `s.y = new_y` just works.
     """
 
-    _STYLE_KEYS = ("masked", "where")
+    _STYLE_KEYS = ("masked", "where")  # no error bars on staircases
 
     def __init__(self, figure, artist_id: int, xs, ys, under: tuple, where: str | None) -> None:
         super().__init__(figure, artist_id)

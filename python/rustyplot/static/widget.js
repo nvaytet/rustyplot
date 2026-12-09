@@ -196,7 +196,14 @@ async function render({ model, el }) {
                 Float32Array.from(p.masked.color),
                 p.masked.marker,
                 asFloat32(b.under_x),
-                asFloat32(b.under_y)
+                asFloat32(b.under_y),
+                asFloat32(b.xerr_lower),
+                asFloat32(b.xerr_upper),
+                asFloat32(b.yerr_lower),
+                asFloat32(b.yerr_upper),
+                p.errorbars.width,
+                Float32Array.from(p.errorbars.color),
+                p.errorbars.cap
             );
         } else if (spec.kind === "image") {
             const p = spec.props;

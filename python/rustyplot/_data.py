@@ -122,6 +122,71 @@ def to_float32(data, name: str) -> np.ndarray:
     return np.ascontiguousarray(array, dtype=np.float32)
 
 
+def to_errors(value, n: int, name: str) -> tuple[np.ndarray, np.ndarray]:
+    """Normalise error sizes to float32 `(lower, upper)` arrays of length `n`.
+
+    A scalar is the same error everywhere; a 1-D array or list gives each
+    point its own, symmetric; a tuple `(lower, upper)` is asymmetric. Only a
+    tuple counts as a pair, since a list of two could be two points' errors.
+    NaN (or a masked entry) draws no bar for that point.
+    """
+    if isinstance(value, tuple):
+        if len(value) != 2:
+            raise ValueError(
+                f"`{name}` as a tuple is (lower, upper), so it needs 2 elements, got {len(value)}; "
+                "pass a list or array for one error per point."
+            )
+        pair = [_error_side(v, n, name) for v in value]
+        return pair[0], pair[1]
+    side = _error_side(value, n, name)
+    return side, side
+
+
+def _error_side(value, n: int, name: str) -> np.ndarray:
+    array = _as_array(value, name)
+    if array.ndim == 2 and array.shape[0] == 2:
+        raise ValueError(
+            f"`{name}` has shape {array.shape}, which is ambiguous; for asymmetric errors "
+            f"pass a tuple, `{name}=(lower, upper)`."
+        )
+    if array.ndim > 1:
+        raise ValueError(f"`{name}` must be a scalar or one-dimensional, got shape {array.shape}.")
+    array = array.astype(np.float32)
+    if array.ndim == 0:
+        array = np.full(n, array, dtype=np.float32)
+    elif array.size != n:
+        raise ValueError(
+            f"`{name}` has {array.size} elements but there are {n} points; "
+            "pass one error per point, or a single number."
+        )
+    if np.any(np.isinf(array)) or np.any(array < 0):
+        raise ValueError(f"`{name}` must be non-negative and finite (NaN draws no bar).")
+    return np.ascontiguousarray(array)
+
+
+def to_errorbars(errorbars) -> dict:
+    """Validate the error bar style and return the wire form."""
+    if errorbars is None:
+        errorbars = {}
+    if not isinstance(errorbars, dict) or set(errorbars) - {"width", "color", "cap"}:
+        raise TypeError(
+            "`errorbars` is a dict with any of \"width\", \"color\" and \"cap\", "
+            f"e.g. errorbars={{\"cap\": 4}}; got {errorbars!r}."
+        )
+    width = float(errorbars.get("width", 1.0))
+    cap = float(errorbars.get("cap", 0.0))
+    if not (0 < width < float("inf")):
+        raise ValueError(f"error bar `width` must be positive, got {width}.")
+    if not (0 <= cap < float("inf")):
+        raise ValueError(f"error bar `cap` is a length in pixels and cannot be negative, got {cap}.")
+    color = errorbars.get("color")
+    return {
+        "width": width,
+        "cap": cap,
+        "color": [] if color is None else [float(c) for c in to_colors(color, 1).ravel()],
+    }
+
+
 STEP_WHERE = ("pre", "post", "mid")
 
 

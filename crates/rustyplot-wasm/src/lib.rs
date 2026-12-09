@@ -6,7 +6,7 @@
 #![cfg(target_arch = "wasm32")]
 
 use rustyplot_core::{
-    Artist, ArtistId, Backend, Colorbar, Colormap, HeatmapSeries, ImageSeries, Interaction, Origin, Line, LineSeries, LineStyle, Marker, MarkerStyle, MaskStyle, MaskedCells, MaskedLine,
+    Artist, ArtistId, Backend, Colorbar, Colormap, HeatmapSeries, ImageSeries, Interaction, Origin, Line, LineSeries, LineStyle, Marker, MarkerStyle, MaskStyle, MaskedCells, ErrorBars, ErrorRange, MaskedLine,
     Scene, ScatterSeries, Side, Size, View2d, Viewport,
 };
 use wasm_bindgen::prelude::*;
@@ -202,6 +202,13 @@ impl Plot {
         masked_marker: &str,
         under_x: &[f32],
         under_y: &[f32],
+        xerr_lower: &[f32],
+        xerr_upper: &[f32],
+        yerr_lower: &[f32],
+        yerr_upper: &[f32],
+        errorbar_width: f32,
+        errorbar_color: &[f32],
+        errorbar_cap: f32,
     ) -> Result<(), JsError> {
         if color.len() != 4 {
             return Err(JsError::new(&format!(
@@ -269,7 +276,28 @@ impl Plot {
         } else {
             None
         };
+        let range = |lower: &[f32], upper: &[f32]| {
+            (!lower.is_empty() || !upper.is_empty())
+                .then(|| ErrorRange { lower: lower.to_vec(), upper: upper.to_vec() })
+        };
+        let (x_range, y_range) = (range(xerr_lower, xerr_upper), range(yerr_lower, yerr_upper));
+        let errors = if x_range.is_some() || y_range.is_some() {
+            Some(ErrorBars {
+                x: x_range,
+                y: y_range,
+                width: errorbar_width,
+                color: match errorbar_color.len() {
+                    0 => None,
+                    4 => Some([errorbar_color[0], errorbar_color[1], errorbar_color[2], errorbar_color[3]]),
+                    n => return Err(JsError::new(&format!("an error bar colour has 4 elements, got {n}"))),
+                },
+                cap: errorbar_cap,
+            })
+        } else {
+            None
+        };
         let mut series = LineSeries {
+            errors,
             masked: None,
             x: x.to_vec(),
             y: y.to_vec(),

@@ -591,6 +591,7 @@ mod tests {
     fn point_count_and_autoscale_include_line_series() {
         let mut axes = Axes2d::default();
         axes.push(LineSeries {
+            errors: None,
             masked: None,
             x: vec![0.0, 10.0],
             y: vec![0.0, 4.0],

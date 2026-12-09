@@ -235,6 +235,25 @@ pub struct MaskedLine {
     pub flags: Vec<bool>,
 }
 
+/// How far a bar extends either side of every point along one axis, in data
+/// units; NaN leaves that point without a bar.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ErrorRange {
+    pub lower: Vec<f32>,
+    pub upper: Vec<f32>,
+}
+
+/// Error bars on a line series' points. `color` of `None` follows the point.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ErrorBars {
+    pub x: Option<ErrorRange>,
+    pub y: Option<ErrorRange>,
+    pub width: f32,
+    pub color: Option<[f32; 4]>,
+    /// Length in pixels of the cap across the end of each bar; 0 for none.
+    pub cap: f32,
+}
+
 /// A polyline: `x`/`y` in visit order, one colour for the whole series
 /// (unlike [`ScatterSeries`], which colours each point independently), an
 /// optional stroke and optional markers -- at least one of which should be
@@ -248,6 +267,7 @@ pub struct LineSeries {
     pub marker: Option<Marker>,
     /// `None` leaves masked points out (as gaps, NaN in `x`/`y`).
     pub masked: Option<MaskedLine>,
+    pub errors: Option<ErrorBars>,
 }
 
 impl LineSeries {
@@ -267,7 +287,29 @@ impl LineSeries {
                 found: self.y.len(),
             });
         }
+        if let Some(e) = &self.errors {
+            for (field, range) in [("xerr", &e.x), ("yerr", &e.y)] {
+                let Some(r) = range else { continue };
+                for side in [&r.lower, &r.upper] {
+                    if side.len() != self.x.len() {
+                        return Err(SeriesError::LengthMismatch {
+                            field,
+                            expected: self.x.len(),
+                            found: side.len(),
+                        });
+                    }
+                }
+            }
+        }
         Ok(())
+    }
+
+    /// The `(lower, upper)` bar ends along one axis at point `i`, as offsets
+    /// from the point, when there is a bar to draw there.
+    pub fn error_at(range: &Option<ErrorRange>, i: usize) -> Option<(f32, f32)> {
+        let r = range.as_ref()?;
+        let (lo, hi) = (r.lower[i], r.upper[i]);
+        (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
     }
 
     /// Show masked points: where `x`/`y` are NaN but the matching entry of
@@ -494,6 +536,7 @@ mod tests {
     #[test]
     fn line_series_validate_catches_length_mismatch() {
         let s = LineSeries {
+            errors: None,
             masked: None,
             x: vec![0.0, 1.0],
             y: vec![0.0],
@@ -511,6 +554,7 @@ mod tests {
     fn revealing_masked_points_fills_them_in_and_flags_them() {
         let nan = f32::NAN;
         let mut s = LineSeries {
+            errors: None,
             masked: None,
             x: vec![0.0, 1.0, 2.0, 3.0],
             y: vec![5.0, nan, nan, 8.0],
@@ -535,7 +579,7 @@ mod tests {
         use crate::artist::Artist;
         let nan = f32::NAN;
         let make = |marker: Option<MarkerStyle>| {
-            let mut s = LineSeries { masked: None, x: vec![0.0, 1.0, 2.0], y: vec![0.0, nan, 100.0], color: [0.0; 4], line: None, marker: Some(Marker { style: MarkerStyle::Circle, size: 4.0 }) };
+            let mut s = LineSeries { errors: None, masked: None, x: vec![0.0, 1.0, 2.0], y: vec![0.0, nan, 100.0], color: [0.0; 4], line: None, marker: Some(Marker { style: MarkerStyle::Circle, size: 4.0 }) };
             s.reveal_masked(&[], &[nan, 1.0, nan], MaskedLine { color: None, width: None, style: None, marker, flags: vec![] });
             s
         };
@@ -554,8 +598,32 @@ mod tests {
     }
 
     #[test]
+    fn error_bars_stretch_bounds_and_are_length_checked() {
+        use crate::artist::Artist;
+        let mut s = LineSeries {
+            errors: Some(ErrorBars {
+                x: None,
+                y: Some(ErrorRange { lower: vec![1.0, f32::NAN], upper: vec![3.0, f32::NAN] }),
+                width: 1.0,
+                color: None,
+                cap: 0.0,
+            }),
+            masked: None,
+            x: vec![0.0, 1.0],
+            y: vec![10.0, 20.0],
+            color: [0.0; 4],
+            line: Some(Line { width: 1.0, style: LineStyle::Solid }),
+            marker: None,
+        };
+        assert_eq!(Artist::Line(s.clone()).bounds().1, Some((9.0, 20.0)));
+        s.errors.as_mut().unwrap().y.as_mut().unwrap().upper.pop();
+        assert!(matches!(s.validate(), Err(SeriesError::LengthMismatch { field: "yerr", .. })));
+    }
+
+    #[test]
     fn line_series_without_a_marker_is_never_pickable() {
         let s = LineSeries {
+            errors: None,
             masked: None,
             x: vec![1.0],
             y: vec![1.0],
@@ -576,6 +644,7 @@ mod tests {
     #[test]
     fn line_series_with_a_marker_is_pickable() {
         let s = LineSeries {
+            errors: None,
             masked: None,
             x: vec![1.0],
             y: vec![1.0],

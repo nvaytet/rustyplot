@@ -22,6 +22,8 @@ from ._data import (
     check_clim,
     check_cmap,
     to_colors,
+    to_errorbars,
+    to_errors,
     to_extent,
     to_colorbar_side,
     to_float32,
@@ -362,6 +364,9 @@ class Axes:
         marker: dict | None = None,
         color=None,
         masked: dict | None = None,
+        xerr=None,
+        yerr=None,
+        errorbars: dict | None = None,
     ) -> LineArtist:
         """Draw a polyline through `x`, `y`.
 
@@ -391,13 +396,31 @@ class Axes:
         the halves either side of it dashed. Markers on masked points are
         only drawn if `color` or `marker` is given. `None` or `{}` leave the
         gap.
+
+        `xerr` and `yerr` draw error bars: a number for the same error
+        everywhere, an array for one per point, or a tuple `(lower, upper)`
+        for asymmetric bars. They are part of the line, so they update with
+        it, and the axes autoscale to include them:
+
+        >>> line = ax.plot(x, y, yerr=sigma, errorbars={"cap": 4})
+        >>> line.yerr = new_sigma
+
+        `errorbars` styles them: `{"width": 1, "cap": 0, "color": ...}`, with
+        `cap` the length of the end caps in pixels and the colour following
+        the line unless given. `line=None` with errors draws bars alone.
         """
         xs = to_float32(x, "x")
         ys = to_float32(y, "y")
         if xs.size != ys.size:
             raise ValueError(f"`x` has {xs.size} elements but `y` has {ys.size}.")
         under = (underlying(x), underlying(y))
-        artist_id = self._add_line("plot", xs, ys, under, line, marker, color, masked)
+        errors = {
+            f"{axis}err_{side}": data
+            for axis, value in (("x", xerr), ("y", yerr))
+            if value is not None
+            for side, data in zip(("lower", "upper"), to_errors(value, xs.size, f"{axis}err"))
+        }
+        artist_id = self._add_line("plot", xs, ys, under, line, marker, color, masked, errors, errorbars)
         return LineArtist(self._figure, artist_id)
 
     def step(
@@ -431,15 +454,19 @@ class Axes:
         artist_id = self._add_line("step", x2, y2, (under_x, under_y), line, None, color, masked)
         return StepArtist(self._figure, artist_id, xs, ys, under, where)
 
-    def _add_line(self, name: str, xs, ys, under, line, marker, color, masked) -> int:
+    def _add_line(
+        self, name: str, xs, ys, under, line, marker, color, masked, errors=None, errorbars=None
+    ) -> int:
         width, style, line_color = _parse_line(line)
         marker_style, marker_size = _parse_marker(marker)
-        if not style and not marker_style:
+        errors = errors or {}
+        if not style and not marker_style and not errors:
             if name == "step":
                 raise ValueError("`step()` draws only a line; drop `line=None`, or use `plot()` for markers.")
             raise ValueError(
-                "`plot()` was given `line=None` and no `marker`, so there is nothing to "
-                "draw; drop `line=None` for a solid line, or pass `marker={'style': 'o'}`."
+                "`plot()` was given `line=None`, no `marker` and no error bars, so there is "
+                "nothing to draw; drop `line=None` for a solid line, or pass "
+                "`marker={'style': 'o'}` or `yerr=...`."
             )
         mask_props = to_masked_line(masked)
         if (mask_props["style"] or mask_props["width"]) and not style:
@@ -461,12 +488,14 @@ class Axes:
                 "marker": marker_style,
                 "marker_size": marker_size,
                 "masked": mask_props,
+                "errorbars": to_errorbars(errorbars),
             },
             {
                 "x": xs.tobytes(),
                 "y": ys.tobytes(),
                 "color": colors.tobytes(),
                 **{name: u.tobytes() for name, u in zip(("under_x", "under_y"), under) if u is not None},
+                **{name: e.tobytes() for name, e in errors.items()},
             },
         )
         return artist_id

@@ -167,7 +167,8 @@ def test_plot_appends_a_line_artist(data):
     (spec,) = artists(fig, "line")
     assert spec["axes"] == 0
     assert f32(spec["buffers"]["x"]).tolist() == x.astype(np.float32).tolist()
-    assert spec["props"] == {"width": 2.0, "style": "solid", "marker": "o", "marker_size": 6.0, "masked": NO_LINE_MASK}
+    assert spec["props"] == {"width": 2.0, "style": "solid", "marker": "o", "marker_size": 6.0, "masked": NO_LINE_MASK,
+                             "errorbars": {"width": 1.0, "cap": 0.0, "color": []}}
 
 
 def test_repeated_plot_calls_accumulate_lines(data):
@@ -1114,3 +1115,54 @@ def test_packed_masked_xy_keeps_the_data_under_the_mask():
         artist.xy = points
     assert 99.0 in from_bytes(artists(fig, "line")[0]["buffers"]["under_y"])
     assert 99.0 in from_bytes(artists(fig, "line")[1]["buffers"]["under_y"])
+
+
+def test_error_bars_travel_as_buffers_and_read_back():
+    fig, ax = rp.subplots()
+    line = ax.plot([0, 1, 2], [1, 2, 3], yerr=0.5, xerr=([1, 1, 1], [2, 2, 2]))
+    assert np.array_equal(line.yerr, [0.5, 0.5, 0.5])
+    lower, upper = line.xerr
+    assert list(lower) == [1, 1, 1] and list(upper) == [2, 2, 2]
+    assert not line.yerr.flags.writeable
+    assert line.errorbars == {"width": 1.0, "cap": 0.0, "color": None}
+
+
+def test_error_bars_update_and_remove():
+    fig, ax = rp.subplots()
+    line = ax.plot([0, 1, 2], [1, 2, 3], yerr=[1, 2, 3])
+    line.yerr = [3, 2, 1]
+    assert list(line.yerr) == [3, 2, 1]
+    line.errorbars = {"cap": 4, "color": "red"}
+    assert line.errorbars["cap"] == 4 and line.errorbars["color"] == (1.0, 0.0, 0.0, 1.0)
+    line.yerr = None
+    assert line.yerr is None
+    # Resizing the points needs the errors resized in the same call.
+    line.yerr = 1
+    with pytest.raises(ValueError, match="same `set"):
+        line.xy = np.zeros((5, 2))
+    line.set(xy=np.zeros((5, 2)), yerr=np.ones(5))
+    assert line.yerr.size == 5
+
+
+@pytest.mark.parametrize(
+    "bad, match",
+    [
+        (np.zeros((2, 3)), "tuple"),
+        ((1, 2, 3), "2 elements"),
+        ([1, 2], "one error per point"),
+        ([-1, 1, 1], "non-negative"),
+        ([np.inf, 1, 1], "non-negative"),
+    ],
+)
+def test_bad_error_sizes_are_rejected_with_advice(bad, match):
+    with pytest.raises(ValueError, match=match):
+        rp.subplots()[1].plot([0, 1, 2], [1, 2, 3], yerr=bad)
+
+
+def test_error_bars_alone_are_enough_to_draw_and_steps_have_none():
+    fig, ax = rp.subplots()
+    ax.plot([0, 1], [1, 2], line=None, yerr=1)
+    with pytest.raises(ValueError, match="nothing to draw"):
+        ax.plot([0, 1], [1, 2], line=None)
+    with pytest.raises(TypeError, match="unexpected"):
+        ax.step([0, 1], [1, 2]).set(yerr=1)
