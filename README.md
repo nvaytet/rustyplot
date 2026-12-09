@@ -47,7 +47,7 @@ row-major tuple otherwise:
 ```python
 fig, ax = rp.subplots(1, 2)
 ax[0].scatter(x, y)
-ax[1].plot(t, signal, line={"style": "solid"})
+ax[1].plot(t, signal)
 fig
 ```
 
@@ -71,12 +71,15 @@ ax.xlim          # -> (-1.0, 2.0), a tuple
 
 ### Lines
 
-`plot()` needs at least one of `line` or `marker`, and each call *adds* a line rather
-than replacing the previous one:
+`plot()` draws a solid line of width 2 by default, and each call *adds* a line rather
+than replacing the previous one. Lines take matplotlib's `C0`, `C1`, ... colours in turn
+(counted per axes; an explicit `color` doesn't use up a step). `line=None` leaves the
+line out, for markers only:
 
 ```python
 ax.plot(t, raw, line={"style": "dashed", "width": 1.0}, color="#999999")
-ax.plot(t, fitted, line={"style": "solid", "width": 2.0}, marker={"style": "o", "size": 4})
+ax.plot(t, fitted, marker={"style": "o", "size": 4})
+ax.plot(t, samples, line=None, marker={"style": "o"})
 ```
 
 `scatter()` behaves the same way: every call adds a new scatter artist.

@@ -181,11 +181,53 @@ def test_plot_on_one_axes_does_not_touch_another(data):
     assert [a["axes"] for a in artists(fig, "line")] == [0]
 
 
-def test_plot_requires_a_line_or_a_marker(data):
+def test_plot_without_a_line_or_a_marker_is_an_error(data):
     x, y = data
     fig, ax = rp.subplots()
-    with pytest.raises(ValueError, match="at least one of"):
-        ax.plot(x, y)
+    with pytest.raises(ValueError, match="nothing to draw"):
+        ax.plot(x, y, line=None)
+
+
+def test_plot_defaults_to_a_solid_line_of_width_two(data):
+    fig, ax = rp.subplots()
+    ax.plot(*data)
+    props = artists(fig)[0]["props"]
+    assert (props["style"], props["width"], props["marker"]) == ("solid", 2.0, "")
+
+
+def test_plot_with_line_none_draws_markers_only(data):
+    fig, ax = rp.subplots()
+    ax.plot(*data, line=None, marker={"style": "o"})
+    assert artists(fig)[0]["props"]["style"] == ""
+
+
+def test_successive_lines_cycle_through_the_default_colours(data):
+    fig, ax = rp.subplots()
+    for _ in range(11):
+        ax.plot(*data)
+    got = [f32(a["buffers"]["color"]).tolist() for a in artists(fig)]
+    want = [rp._data.to_colors(c, 1).ravel().tolist() for c in rp._axes.COLOR_CYCLE]
+    assert got[:10] == want
+    assert got[10] == got[0]
+    assert len({tuple(g) for g in got}) == 10
+
+
+def test_an_explicit_colour_does_not_use_up_a_cycle_step(data):
+    fig, ax = rp.subplots()
+    ax.plot(*data)
+    ax.plot(*data, color="#000000")
+    ax.plot(*data, line={"color": "#000000"})
+    ax.plot(*data)
+    got = [f32(a["buffers"]["color"]).tolist() for a in artists(fig)]
+    assert got[3] == rp._data.to_colors(rp._axes.COLOR_CYCLE[1], 1).ravel().tolist()
+
+
+def test_the_colour_cycle_is_per_axes(data):
+    fig, ax = rp.subplots(1, 2)
+    ax[0].plot(*data)
+    ax[1].plot(*data)
+    first, second = (f32(a["buffers"]["color"]).tolist() for a in artists(fig))
+    assert first == second
 
 
 def test_plot_rejects_an_unsupported_line_style(data):

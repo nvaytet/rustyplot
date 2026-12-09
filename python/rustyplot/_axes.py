@@ -32,22 +32,31 @@ _LINE_STYLES = ("solid", "dashed")
 _MARKER_STYLES = ("o",)
 
 
-def _parse_line(line: dict | None) -> tuple[float, str, object]:
+# matplotlib's default colour cycle (tab10), "C0" to "C9".
+COLOR_CYCLE = (
+    "#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd",
+    "#8c564b", "#e377c2", "#7f7f7f", "#bcbd22", "#17becf",
+)  # fmt: skip
+
+
+def _parse_line(line: dict | bool | None) -> tuple[float, str, object]:
     """Returns `(width, style, color)`.
 
-    `style` is `""` if `line` is `None`. `color` is `line["color"]` if
-    present, else `None` (meaning: fall back to `plot()`'s top-level `color`
-    argument).
+    `True` is a solid line of the default width; `None` or `False` is no line,
+    and gives `style == ""`. `color` is `line["color"]` if present, else `None`
+    (meaning: fall back to `plot()`'s top-level `color` argument).
     """
-    if line is None:
+    if line is None or line is False:
         return 0.0, "", None
+    if line is True:
+        line = {}
     style = line.get("style", "solid")
     if style not in _LINE_STYLES:
         raise ValueError(
             f"unsupported line style {style!r}; supported styles are: "
             f"{', '.join(repr(s) for s in _LINE_STYLES)}."
         )
-    width = float(line.get("width", 1.5))
+    width = float(line.get("width", 2.0))
     return width, style, line.get("color")
 
 
@@ -77,6 +86,8 @@ class Axes:
     def __init__(self, figure, index: int) -> None:
         self._figure = figure
         self._index = index
+        # Lines drawn with a cycled colour; an explicit colour doesn't count.
+        self._cycled = 0
 
     def scatter(
         self,
@@ -297,17 +308,23 @@ class Axes:
         )
         return HeatmapArtist(self._figure, artist_id)
 
-    def plot(self, x, y, line: dict | None = None, marker: dict | None = None, color=None) -> LineArtist:
+    def plot(
+        self, x, y, line: dict | bool | None = True, marker: dict | None = None, color=None
+    ) -> LineArtist:
         """Draw a polyline through `x`, `y`.
 
         Each call adds a new line artist to this axes -- draw several lines
         with several calls.
 
         `line` controls the stroke: `{"style": "solid"|"dashed", "width": 2,
-        "color": ...}`. `marker` controls the per-point marker: `{"style": "o",
-        "size": 6}`. Either may be omitted (or `None`, the default), but at
-        least one must be given for anything to be visible. `line["color"]`
+        "color": ...}`. The default is a solid line of width 2; pass
+        `line=None` for markers only. `marker` controls the per-point marker:
+        `{"style": "o", "size": 6}` and is off by default. `line["color"]`
         takes priority over the top-level `color` argument if both are given.
+
+        Without either, the colour is the next of matplotlib's `C0`, `C1`, ...
+        cycle, counted per axes, so successive lines differ. An explicit
+        colour doesn't use up a step.
 
         Returns a handle whose data stays mutable:
 
@@ -322,10 +339,16 @@ class Axes:
         marker_style, marker_size = _parse_marker(marker)
         if not style and not marker_style:
             raise ValueError(
-                "`plot()` needs at least one of `line` or `marker` to draw anything; "
-                "pass e.g. `line={'style': 'solid'}` or `marker={'style': 'o'}`."
+                "`plot()` was given `line=None` and no `marker`, so there is nothing to "
+                "draw; drop `line=None` for a solid line, or pass `marker={'style': 'o'}`."
             )
-        colors = to_colors(line_color if line_color is not None else color, 1)
+        chosen = line_color if line_color is not None else color
+        if chosen is None:
+            chosen = COLOR_CYCLE[self._cycled % len(COLOR_CYCLE)]
+        colors = to_colors(chosen, 1)
+        # Counted only once the arguments have all validated.
+        if line_color is None and color is None:
+            self._cycled += 1
 
         artist_id = self._figure._add_artist(
             self._index,

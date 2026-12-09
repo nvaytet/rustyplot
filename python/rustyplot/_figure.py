@@ -229,7 +229,7 @@ def scatter(x, y, size: float = 6.0, color=None, **kwargs) -> Figure:
     return fig
 
 
-def plot(x, y, line: dict | None = None, marker: dict | None = None, color=None, **kwargs) -> Figure:
+def plot(x, y, line: dict | bool | None = True, marker: dict | None = None, color=None, **kwargs) -> Figure:
     """Create a single-axes figure showing a line plot of `x` against `y`.
 
     See [`Axes.plot`][rustyplot.Axes.plot].
