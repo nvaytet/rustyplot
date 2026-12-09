@@ -239,34 +239,47 @@ fn stroke_at(l: &LineSeries, line: &Line, i: usize) -> Stroke {
 }
 
 /// Error bars as solid segments, caps included. A cap has a fixed length in
-/// pixels, so it is converted to data units at the view current right now;
-/// `rebake_dash_phase` rebuilds it whenever the view changes, like dashes.
-/// The count depends on the data alone, which that in-place rewrite needs.
+/// pixels, so everything is laid out in screen space at the view current
+/// right now; `rebake_dash_phase` rebuilds it whenever the view changes, like
+/// dashes. The count depends on the data alone, which that in-place rewrite
+/// needs. Ends and caps are snapped to whole pixels, since a one-pixel stroke
+/// straddling two pixels looks fainter and wider than one that does not, and
+/// neighbouring bars would then differ.
 fn push_error_bars(axes: &Axes2d, l: &LineSeries, out: &mut Vec<LineInstance>) {
     let Some(e) = &l.errors else { return };
-    let vp = axes.rect.viewport();
-    let half_cap = e.cap / 2.0;
-    let cap_x = half_cap * axes.view.width() / vp.width;
-    let cap_y = half_cap * axes.view.height() / vp.height;
+    let (rect, view) = (&axes.rect, &axes.view);
+    let width = e.width.round().max(1.0);
+    // The centre of an odd-width stroke sits mid-pixel, an even one on an edge.
+    let off = if width as u32 % 2 == 1 { 0.5 } else { 0.0 };
+    let snap = |v: f32| (v - off).round() + off;
+    let (sx, sy) = (view.width() / rect.width, view.height() / rect.height);
+    let px = |x: f32| snap(rect.x + (x - view.x_min) / sx);
+    let py = |y: f32| snap(rect.y + (view.y_max - y) / sy);
+    let to_x = |p: f32| view.x_min + (p - rect.x) * sx;
+    let to_y = |p: f32| view.y_max - (p - rect.y) * sy;
+    let half_cap = (e.cap / 2.0).round();
     let mut push = |a: [f32; 2], b: [f32; 2], color: [f32; 4]| {
-        out.push(LineInstance { start: a, end: b, width: e.width, dashed: 0.0, color, start_t: 0.0, end_t: 0.0 });
+        let ends = [[to_x(a[0]), to_y(a[1])], [to_x(b[0]), to_y(b[1])]];
+        out.push(LineInstance { start: ends[0], end: ends[1], width, dashed: 0.0, color, start_t: 0.0, end_t: 0.0 });
     };
     for i in (0..l.len()).filter(|&i| is_plotted(l.x[i], l.y[i])) {
-        let (x, y) = (l.x[i], l.y[i]);
+        let (x, y) = (px(l.x[i]), py(l.y[i]));
         let color = e.color.unwrap_or(l.color_at(i));
         if let Some((lo, hi)) = LineSeries::error_at(&e.x, i).filter(|(lo, hi)| lo + hi > 0.0) {
-            push([x - lo, y], [x + hi, y], color);
-            if e.cap > 0.0 {
-                for end in [x - lo, x + hi] {
-                    push([end, y - cap_y], [end, y + cap_y], color);
+            let (a, b) = (px(l.x[i] - lo), px(l.x[i] + hi));
+            push([a, y], [b, y], color);
+            if half_cap > 0.0 {
+                for end in [a, b] {
+                    push([end, y - half_cap], [end, y + half_cap], color);
                 }
             }
         }
         if let Some((lo, hi)) = LineSeries::error_at(&e.y, i).filter(|(lo, hi)| lo + hi > 0.0) {
-            push([x, y - lo], [x, y + hi], color);
-            if e.cap > 0.0 {
-                for end in [y - lo, y + hi] {
-                    push([x - cap_x, end], [x + cap_x, end], color);
+            let (a, b) = (py(l.y[i] - lo), py(l.y[i] + hi));
+            push([x, a], [x, b], color);
+            if half_cap > 0.0 {
+                for end in [a, b] {
+                    push([x - half_cap, end], [x + half_cap, end], color);
                 }
             }
         }
@@ -1544,6 +1557,8 @@ mod tests {
     #[test]
     fn a_masked_point_leaves_a_gap_in_the_line() {
         let mut scene = Scene::new();
+        scene.primary_mut().rect = rustyplot_core::Rect::new(10.3, 20.7, 400.0, 300.0);
+        scene.primary_mut().view = rustyplot_core::View2d::new(-1.0, 3.0, 0.0, 10.0);
         let nan = f32::NAN;
         scene.primary_mut().push(LineSeries {
             errors: None,
@@ -1604,6 +1619,8 @@ mod tests {
     fn error_bars_have_caps_of_fixed_pixel_size_and_skip_nan_errors() {
         use rustyplot_core::{ErrorBars, ErrorRange};
         let mut scene = Scene::new();
+        scene.primary_mut().rect = rustyplot_core::Rect::new(10.3, 20.7, 400.0, 300.0);
+        scene.primary_mut().view = rustyplot_core::View2d::new(-1.0, 3.0, 0.0, 10.0);
         let nan = f32::NAN;
         scene.primary_mut().push(LineSeries {
             errors: Some(ErrorBars {
@@ -1624,10 +1641,16 @@ mod tests {
         let bars = Renderer::build_line_instances(axes);
         // Point 0: bar and two caps; point 1: lower 1, upper 0, still a bar; point 2: NaN, none.
         assert_eq!(bars.len(), 6);
-        assert_eq!((bars[0].start, bars[0].end), ([0.0, 4.0], [0.0, 7.0]));
-        let vp = axes.rect.viewport();
-        let cap_px = (bars[1].end[0] - bars[1].start[0]) / axes.view.width() * vp.width;
+        let to_px = |dx: f32| dx / axes.view.width() * axes.rect.width;
+        let cap_px = to_px(bars[1].end[0] - bars[1].start[0]);
         assert!((cap_px - 8.0).abs() < 1e-3, "{cap_px}");
+        // Every cap is the same whole number of pixels, wherever the bar falls.
+        for b in bars.iter().filter(|b| b.start[1] == b.end[1]) {
+            assert!((to_px(b.end[0] - b.start[0]) - 8.0).abs() < 1e-3);
+        }
+        // Stems start and end on pixel centres.
+        let screen_x = axes.rect.x + (bars[0].start[0] - axes.view.x_min) / axes.view.width() * axes.rect.width;
+        assert!((screen_x.fract() - 0.5).abs() < 1e-3, "{screen_x}");
     }
 
     #[test]

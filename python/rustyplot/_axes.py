@@ -405,7 +405,7 @@ class Axes:
         >>> line = ax.plot(x, y, yerr=sigma, errorbars={"cap": 4})
         >>> line.yerr = new_sigma
 
-        `errorbars` styles them: `{"width": 1, "cap": 0, "color": ...}`, with
+        `errorbars` styles them (`cap=0` for none): `{"width": 1, "cap": 6, "color": ...}`, with
         `cap` the length of the end caps in pixels and the colour following
         the line unless given. `line=None` with errors draws bars alone.
         """

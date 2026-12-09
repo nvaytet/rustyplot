@@ -168,7 +168,7 @@ def test_plot_appends_a_line_artist(data):
     assert spec["axes"] == 0
     assert f32(spec["buffers"]["x"]).tolist() == x.astype(np.float32).tolist()
     assert spec["props"] == {"width": 2.0, "style": "solid", "marker": "o", "marker_size": 6.0, "masked": NO_LINE_MASK,
-                             "errorbars": {"width": 1.0, "cap": 0.0, "color": []}}
+                             "errorbars": {"width": 1.0, "cap": 6.0, "color": []}}
 
 
 def test_repeated_plot_calls_accumulate_lines(data):
@@ -1124,7 +1124,7 @@ def test_error_bars_travel_as_buffers_and_read_back():
     lower, upper = line.xerr
     assert list(lower) == [1, 1, 1] and list(upper) == [2, 2, 2]
     assert not line.yerr.flags.writeable
-    assert line.errorbars == {"width": 1.0, "cap": 0.0, "color": None}
+    assert line.errorbars == {"width": 1.0, "cap": 6.0, "color": None}
 
 
 def test_error_bars_update_and_remove():

@@ -104,7 +104,7 @@ l.yerr = new_sigma          # a number, an array, or a (lower, upper) tuple
 
 A number is the same error everywhere, an array gives one per point, and a
 tuple is asymmetric. NaN draws no bar. `errorbars` takes `width`, `cap` (in
-pixels, default 0) and `color` (default: the line's). The axes autoscale to
+pixels, default 6; 0 for none) and `color` (default: the line's). The axes autoscale to
 include the bars, and `line=None` draws bars alone.
 
 ## Masked data

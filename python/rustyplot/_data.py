@@ -174,7 +174,7 @@ def to_errorbars(errorbars) -> dict:
             f"e.g. errorbars={{\"cap\": 4}}; got {errorbars!r}."
         )
     width = float(errorbars.get("width", 1.0))
-    cap = float(errorbars.get("cap", 0.0))
+    cap = float(errorbars.get("cap", 6.0))
     if not (0 < width < float("inf")):
         raise ValueError(f"error bar `width` must be positive, got {width}.")
     if not (0 <= cap < float("inf")):
