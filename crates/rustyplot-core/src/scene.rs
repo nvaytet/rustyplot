@@ -1,7 +1,7 @@
 //! Scene description: what to draw, independent of how it is drawn.
 
 use crate::axes::Axes2d;
-use crate::image::{Colormap, check_clim, resolve_clim};
+use crate::image::{Colormap, MaskedCells, check_clim, resolve_clim};
 use crate::view::{Rect, View2d, Viewport};
 
 /// A set of points with per-point size (in pixels) and RGBA colour.
@@ -19,6 +19,9 @@ pub struct ScatterSeries {
     /// Colour limits; `None` takes the finite min or max of `values`.
     pub vmin: Option<f32>,
     pub vmax: Option<f32>,
+    /// How points whose `values` entry is NaN are drawn, instead of being
+    /// hidden. Only meaningful with `values`.
+    pub masked: Option<MaskedCells>,
 }
 
 /// Reasons a series cannot be drawn.
@@ -105,6 +108,14 @@ impl ScatterSeries {
                 found: values.len(),
             });
         }
+        if let Some(m) = &self.masked {
+            if self.values.is_none() {
+                return Err(SeriesError::InvalidScatter(
+                    "masked styling needs `values`: with plain colours there is nothing to restyle".into(),
+                ));
+            }
+            m.check_len(n).map_err(SeriesError::InvalidScatter)?;
+        }
         check_clim(self.vmin, self.vmax).map_err(SeriesError::InvalidScatter)
     }
 
@@ -187,6 +198,15 @@ pub struct Marker {
     pub size: f32,
 }
 
+/// How the gaps left by masked points are bridged, instead of left empty.
+/// Anything `None` follows the line itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MaskedLine {
+    pub color: Option<[f32; 4]>,
+    pub width: Option<f32>,
+    pub style: LineStyle,
+}
+
 /// A polyline: `x`/`y` in visit order, one colour for the whole series
 /// (unlike [`ScatterSeries`], which colours each point independently), an
 /// optional stroke and optional markers -- at least one of which should be
@@ -198,6 +218,8 @@ pub struct LineSeries {
     pub color: [f32; 4],
     pub line: Option<Line>,
     pub marker: Option<Marker>,
+    /// Drawn between the points either side of each run of masked ones.
+    pub masked: Option<MaskedLine>,
 }
 
 impl LineSeries {
@@ -401,6 +423,7 @@ mod tests {
     #[test]
     fn line_series_validate_catches_length_mismatch() {
         let s = LineSeries {
+            masked: None,
             x: vec![0.0, 1.0],
             y: vec![0.0],
             color: [0.0; 4],
@@ -416,6 +439,7 @@ mod tests {
     #[test]
     fn line_series_without_a_marker_is_never_pickable() {
         let s = LineSeries {
+            masked: None,
             x: vec![1.0],
             y: vec![1.0],
             color: [0.0; 4],
@@ -435,6 +459,7 @@ mod tests {
     #[test]
     fn line_series_with_a_marker_is_pickable() {
         let s = LineSeries {
+            masked: None,
             x: vec![1.0],
             y: vec![1.0],
             color: [0.0; 4],

@@ -541,6 +541,7 @@ mod tests {
             axes.view = View2d::new(0.0, 2.0, 0.0, 2.0);
             axes.rect = Rect::new(0.0, 0.0, 100.0, 100.0);
             axes.push(LineSeries {
+                masked: None,
                 x: vec![1.0],
                 y: vec![1.0],
                 color: [0.0; 4],
@@ -566,6 +567,7 @@ mod tests {
         axes.view = View2d::new(0.0, 2.0, 0.0, 2.0);
         axes.rect = Rect::new(0.0, 0.0, 100.0, 100.0);
         axes.push(LineSeries {
+            masked: None,
             x: vec![1.0],
             y: vec![1.0],
             color: [0.0; 4],

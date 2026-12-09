@@ -31,6 +31,66 @@ def _as_array(data, name: str) -> np.ndarray:
     return np.asarray(data)
 
 
+def underlying(data) -> np.ndarray | None:
+    """The data under the mask of a numpy masked array, as float32 with NaN
+    everywhere else; `None` when nothing is masked.
+
+    A masked entry whose underlying value is not finite has nothing to show,
+    so it stays hidden whatever style the mask is given.
+    """
+    if not isinstance(data, np.ma.MaskedArray):
+        return None
+    mask = np.ma.getmaskarray(data)
+    if not mask.any():
+        return None
+    raw = np.ma.getdata(data).astype(np.float32)
+    return np.ascontiguousarray(np.where(mask & np.isfinite(raw), raw, np.float32(np.nan)))
+
+
+def to_masked_fields(masked) -> dict:
+    """Validate how masked cells or points are drawn: `None` (hidden), or
+    `{"color": ...}` for a flat colour, or `{"cmap": ...}` to show the data
+    under the mask through another colormap. Returns the wire form."""
+    if masked is None:
+        return {"color": [], "cmap": ""}
+    if not isinstance(masked, dict) or set(masked) - {"color", "cmap"}:
+        raise TypeError(
+            "`masked` is a dict with either a \"color\" or a \"cmap\" entry, "
+            f"e.g. masked={{\"color\": \"#808080\"}}; got {masked!r}."
+        )
+    if "color" in masked and "cmap" in masked:
+        raise ValueError("`masked` takes a \"color\" or a \"cmap\", not both.")
+    if "color" in masked:
+        return {"color": [float(c) for c in to_colors(masked["color"], 1).ravel()], "cmap": ""}
+    if "cmap" in masked:
+        return {"color": [], "cmap": check_choice(masked["cmap"], COLORMAPS, "colormap")}
+    return {"color": [], "cmap": ""}
+
+
+def to_masked_line(masked) -> dict:
+    """Validate how a line bridges the gaps left by masked points: `None`
+    leaves them empty; a dict with any of `style` ("solid" or "dashed", the
+    default), `width` and `color` draws one segment across each gap."""
+    if masked is None:
+        return {"style": "", "width": None, "color": []}
+    if not isinstance(masked, dict) or set(masked) - {"style", "width", "color"}:
+        raise TypeError(
+            "`masked` is a dict with any of \"style\", \"width\" and \"color\", "
+            f"e.g. masked={{\"style\": \"dashed\", \"color\": \"#808080\"}}; got {masked!r}."
+        )
+    width = masked.get("width")
+    if width is not None:
+        width = float(width)
+        if not (0 < width < float("inf")):
+            raise ValueError(f"masked line `width` must be positive, got {width}.")
+    color = masked.get("color")
+    return {
+        "style": check_choice(masked.get("style", "dashed"), ("solid", "dashed"), "masked line style"),
+        "width": width,
+        "color": [] if color is None else [float(c) for c in to_colors(color, 1).ravel()],
+    }
+
+
 def to_float32(data, name: str) -> np.ndarray:
     """Return a contiguous 1-D float32 copy of `data`."""
     array = _as_array(data, name)

@@ -4,6 +4,10 @@ import numpy as np
 import pytest
 
 import rustyplot as rp
+from rustyplot._data import from_bytes
+
+NO_FIELD_MASK = {"color": [], "cmap": ""}
+NO_LINE_MASK = {"style": "", "width": None, "color": []}
 
 
 def artists(fig, kind=None):
@@ -163,7 +167,7 @@ def test_plot_appends_a_line_artist(data):
     (spec,) = artists(fig, "line")
     assert spec["axes"] == 0
     assert f32(spec["buffers"]["x"]).tolist() == x.astype(np.float32).tolist()
-    assert spec["props"] == {"width": 2.0, "style": "solid", "marker": "o", "marker_size": 6.0}
+    assert spec["props"] == {"width": 2.0, "style": "solid", "marker": "o", "marker_size": 6.0, "masked": NO_LINE_MASK}
 
 
 def test_repeated_plot_calls_accumulate_lines(data):
@@ -523,6 +527,7 @@ def test_image_adds_an_artist_with_default_extent_and_binary_z():
         "cmap": "viridis",
         "vmin": None,
         "vmax": None,
+        "masked": NO_FIELD_MASK,
     }
 
 
@@ -612,6 +617,7 @@ def test_heatmap_adds_an_artist_with_coordinates_as_binary_buffers():
         "cmap": "viridis",
         "vmin": None,
         "vmax": None,
+        "masked": NO_FIELD_MASK,
     }
     assert hm.path == "rectilinear"
     np.testing.assert_array_equal(hm.y, [0, 5, 6])
@@ -815,7 +821,7 @@ def test_scatter_colour_by_value_sends_values_not_colours():
     pts = ax.scatter([0, 1, 2, 3], [0, 1, 2, 3], color=v, cmap="magma", vmin=0)
     (spec,) = artists(fig, "scatter")
     assert set(spec["buffers"]) == {"x", "y", "size", "values"}
-    assert spec["props"] == {"cmap": "magma", "vmin": 0.0, "vmax": None}
+    assert spec["props"] == {"cmap": "magma", "vmin": 0.0, "vmax": None, "masked": NO_FIELD_MASK}
     assert np.array_equal(pts.color, v) and (pts.cmap, pts.vmin) == ("magma", 0.0)
     # Changing the mapping alone does not touch the data.
     pts.vmax = 7
@@ -892,3 +898,57 @@ def test_masked_integer_arrays_are_accepted():
     values = np.ma.masked_array([1, 2, 3], mask=[False, True, False])
     pts = ax.scatter([0, 1, 2], [0, 1, 2], color=values)
     np.testing.assert_array_equal(np.isnan(pts.color), [False, True, False])
+
+
+def test_masked_line_bridges_are_validated_and_defaulted():
+    fig, ax = rp.subplots()
+    y = np.ma.masked_array([1.0, 2.0, 3.0], mask=[False, True, False])
+    line = ax.plot([0, 1, 2], y)
+    assert line.masked is None
+    line.masked = {}
+    assert line.masked == {"style": "dashed", "width": None, "color": None}
+    line.masked = {"style": "solid", "width": 1, "color": "#ff0000"}
+    assert line.masked == {"style": "solid", "width": 1.0, "color": (1.0, 0.0, 0.0, 1.0)}
+    line.masked = None
+    assert line.masked is None
+    with pytest.raises(ValueError, match="masked line style"):
+        ax.plot([0, 1], [0, 1], masked={"style": "dotted"})
+    with pytest.raises(TypeError, match="style"):
+        ax.plot([0, 1], [0, 1], masked={"colour": "#ff0000"})
+
+
+def test_masked_cmap_or_color_restyles_scatter_values():
+    fig, ax = rp.subplots()
+    values = np.ma.masked_array([1.0, 2.0, 3.0], mask=[False, True, False])
+    pts = ax.scatter([0, 1, 2], [0, 1, 2], color=values, masked={"cmap": "gray"})
+    assert pts.masked == {"cmap": "gray"}
+    spec = artists(fig, "scatter")[0]
+    np.testing.assert_array_equal(from_bytes(spec["buffers"]["masked"]), [np.nan, 2.0, np.nan])
+    np.testing.assert_array_equal(np.isnan(pts.color), [False, True, False])
+    pts.y = [3, 2, 1]  # the data under the mask survives an update that leaves colour alone
+    assert "masked" in artists(fig, "scatter")[0]["buffers"]
+    pts.masked = {"color": "#00ff00"}
+    assert pts.masked == {"color": (0.0, 1.0, 0.0, 1.0)}
+    pts.color = np.arange(3.0)  # no mask any more
+    assert "masked" not in artists(fig, "scatter")[0]["buffers"]
+    with pytest.raises(ValueError, match="not both"):
+        pts.masked = {"color": "#00ff00", "cmap": "gray"}
+    with pytest.raises(ValueError, match="plain colour"):
+        ax.scatter([0, 1], [0, 1], color="#ff0000", masked={"cmap": "gray"})
+
+
+def test_masked_image_and_heatmap_keep_the_data_under_the_mask():
+    fig, ax = rp.subplots()
+    z = np.ma.masked_array(np.arange(6.0).reshape(2, 3), mask=[[0, 0, 1], [0, 0, 0]])
+    img = ax.image(z, masked={"color": "#ff0000"})
+    hm = ax.heatmap(np.arange(3), np.arange(2), z)
+    np.testing.assert_array_equal(
+        from_bytes(artists(fig, "image")[0]["buffers"]["masked"]).reshape(2, 3),
+        [[np.nan, np.nan, 2.0], [np.nan] * 3],
+    )
+    assert img.masked == {"color": (1.0, 0.0, 0.0, 1.0)} and hm.masked is None
+    hm.masked = {"cmap": "gray"}
+    assert artists(fig, "heatmap")[0]["props"]["masked"] == {"color": [], "cmap": "gray"}
+    img.z = np.arange(6.0).reshape(2, 3)
+    assert "masked" not in artists(fig, "image")[0]["buffers"]
+    assert img.masked == {"color": (1.0, 0.0, 0.0, 1.0)}

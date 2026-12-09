@@ -8,7 +8,7 @@ mod image;
 mod text;
 
 use bytemuck::{Pod, Zeroable};
-use rustyplot_core::{ArtistId, Axes2d, Backend, LineStyle, Rect, Scene, ScatterSeries, View2d, Viewport};
+use rustyplot_core::{ArtistId, Axes2d, Backend, LineStyle, MaskStyle, Rect, Scene, ScatterSeries, View2d, Viewport};
 use wgpu::util::DeviceExt;
 
 use chrome::ChromeInstance;
@@ -83,6 +83,9 @@ struct PointInstance {
     color: [f32; 4],
     /// The scalar of a colormapped point; unused (zero) otherwise.
     value: f32,
+    /// 1 for a masked point drawn in its mask style, whose `value` is the
+    /// data under the mask; 0 otherwise.
+    masked: f32,
 }
 
 /// How a run of scatter instances is coloured; see `scatter.wgsl`.
@@ -93,7 +96,11 @@ struct ScatterParams {
     pre: f32,
     cmap: u32,
     mapped: u32,
-    _pad: [u32; 3],
+    /// How masked points are coloured: 0 not at all, 1 `mcolor`, 2 `mcmap`.
+    mmode: u32,
+    mcmap: u32,
+    _pad: u32,
+    mcolor: [f32; 4],
 }
 
 /// A contiguous run of an axes' scatter instances drawn with one colouring.
@@ -411,7 +418,7 @@ impl Renderer {
             &device,
             &scatter_params_layout,
             image.lut_view(),
-            ScatterParams { clim: [0.0; 2], pre: 1.0, cmap: 0, mapped: 0, _pad: [0; 3] },
+            ScatterParams { clim: [0.0; 2], pre: 1.0, cmap: 0, mapped: 0, mmode: 0, mcmap: 0, _pad: 0, mcolor: [0.0; 4] },
         );
         let (chrome_pipeline, chrome_bind_group_layout) =
             Self::create_chrome_pipeline(&device, format);
@@ -528,6 +535,7 @@ impl Renderer {
                         1 => Float32,
                         2 => Float32x4,
                         3 => Float32,
+                        4 => Float32,
                     ],
                 })],
             },
@@ -804,17 +812,20 @@ impl Renderer {
                 match &s.values {
                     Some(values) => {
                         for i in 0..s.len() {
-                            // A point without a value is skipped by giving it no area.
-                            let size = if values[i].is_finite() && is_plotted(s.x[i], s.y[i]) {
-                                s.size[i]
-                            } else {
-                                0.0
+                            // A point without a value is skipped by giving it no area,
+                            // unless it is masked and has a style of its own.
+                            let under_mask = s.masked.as_ref().map(|m| m.values[i]).filter(|v| v.is_finite());
+                            let (shown, value, masked) = match (values[i].is_finite(), under_mask) {
+                                (true, _) => (true, values[i], 0.0),
+                                (false, Some(v)) => (true, v, 1.0),
+                                (false, None) => (false, 0.0, 0.0),
                             };
                             instances.push(PointInstance {
                                 center: [s.x[i], s.y[i]],
-                                size,
+                                size: if shown && is_plotted(s.x[i], s.y[i]) { s.size[i] } else { 0.0 },
                                 color: [0.0; 4],
-                                value: values[i],
+                                value,
+                                masked,
                             });
                         }
                     }
@@ -825,17 +836,23 @@ impl Renderer {
                                 size: if is_plotted(s.x[i], s.y[i]) { s.size[i] } else { 0.0 },
                                 color: s.color[i],
                                 value: 0.0,
+                                masked: 0.0,
                             });
                         }
                     }
                 }
                 let params = s.clim().map(|clim| {
                     let (clim, pre) = image::clim_transform(clim);
+                    let (mmode, mcmap, mcolor) = match s.masked.as_ref().map(|m| m.style) {
+                        None => (0, 0, [0.0; 4]),
+                        Some(MaskStyle::Color(c)) => (1, 0, c),
+                        Some(MaskStyle::Cmap(c)) => (2, c.index(), [0.0; 4]),
+                    };
                     scatter_params_group(
                         &self.device,
                         &self.scatter_params_layout,
                         self.image.lut_view(),
-                        ScatterParams { clim, pre, cmap: s.cmap.index(), mapped: 1, _pad: [0; 3] },
+                        ScatterParams { clim, pre, cmap: s.cmap.index(), mapped: 1, mmode, mcmap, _pad: 0, mcolor },
                     )
                 });
                 run(&mut draws, start..instances.len() as u32, params);
@@ -854,6 +871,7 @@ impl Renderer {
                         size: marker.size,
                         color: l.color,
                         value: 0.0,
+                        masked: 0.0,
                     });
                 }
             }
@@ -879,6 +897,7 @@ impl Renderer {
                         size: line.width,
                         color: l.color,
                         value: 0.0,
+                        masked: 0.0,
                     });
                 }
             }
@@ -947,7 +966,7 @@ impl Renderer {
             let z = gradient_values();
             let grid = Grid::gradient(&z, bar.side.is_vertical(), bar.cmap().index());
             image
-                .sync(device, queue, &mut slot.images, [(*id, grid)].into_iter());
+                .sync(device, queue, &mut slot.images, [((*id, false), grid)].into_iter());
             gpu.bars.push(slot);
         }
     }
@@ -974,17 +993,39 @@ impl Renderer {
             for i in 0..l.len() {
                 screen.push(axes.view.data_to_screen(l.x[i], l.y[i], vp));
             }
-            for i in 1..l.len() {
-                // A masked (non-finite) point leaves a gap: no segment touches it.
-                if !(is_plotted(l.x[i - 1], l.y[i - 1]) && is_plotted(l.x[i], l.y[i])) {
+            let mut last_plotted = None;
+            for i in 0..l.len() {
+                if !is_plotted(l.x[i], l.y[i]) {
                     continue;
                 }
-                let (sx, sy) = screen[i - 1];
+                let previous = last_plotted.replace(i);
+                let Some(j) = previous else { continue };
+                // A masked (non-finite) point leaves a gap: no segment touches
+                // it. With a mask style the gap is bridged by one segment of
+                // its own, with its own dash phase.
+                if j + 1 != i {
+                    if let Some(m) = &l.masked {
+                        let (sx, sy) = screen[j];
+                        let (ex, ey) = screen[i];
+                        line_instances.push(LineInstance {
+                            start: [l.x[j], l.y[j]],
+                            end: [l.x[i], l.y[i]],
+                            width: m.width.unwrap_or(line.width),
+                            dashed: if matches!(m.style, LineStyle::Dashed) { 1.0 } else { 0.0 },
+                            color: m.color.unwrap_or(l.color),
+                            start_t: 0.0,
+                            end_t: ((ex - sx).powi(2) + (ey - sy).powi(2)).sqrt(),
+                        });
+                    }
+                    cumulative = 0.0;
+                    continue;
+                }
+                let (sx, sy) = screen[j];
                 let (ex, ey) = screen[i];
                 let start_t = cumulative;
                 cumulative += ((ex - sx).powi(2) + (ey - sy).powi(2)).sqrt();
                 line_instances.push(LineInstance {
-                    start: [l.x[i - 1], l.y[i - 1]],
+                    start: [l.x[j], l.y[j]],
                     end: [l.x[i], l.y[i]],
                     width: line.width,
                     dashed: if dashed { 1.0 } else { 0.0 },
@@ -1417,13 +1458,32 @@ impl Backend for Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustyplot_core::{Line, LineSeries};
+    use rustyplot_core::{Line, LineSeries, MaskedLine};
+
+    /// Pipelines only exist once a surface does in the app, so build them on
+    /// a headless device: this is what validates the shaders' layouts.
+    #[test]
+    fn scatter_and_line_pipelines_are_valid() {
+        use crate::image::tests::pollster_block;
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) = pollster_block(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        let (device, _queue) = pollster_block(adapter.request_device(&Default::default())).unwrap();
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let (_, axes_layout, _) = Renderer::create_scatter_pipeline(&device, format);
+        Renderer::create_line_pipeline(&device, format, &axes_layout);
+        let error = pollster_block(scope.pop());
+        assert!(error.is_none(), "{error:?}");
+    }
 
     #[test]
     fn a_masked_point_leaves_a_gap_in_the_line() {
         let mut scene = Scene::new();
         let nan = f32::NAN;
         scene.primary_mut().push(LineSeries {
+            masked: None,
             x: vec![0.0, 1.0, 2.0, 3.0, 4.0],
             y: vec![0.0, 1.0, nan, 3.0, 4.0],
             color: [0.0; 4],
@@ -1435,5 +1495,26 @@ mod tests {
         assert_eq!(segments.len(), 2);
         assert!(segments.iter().all(|s| s.start.iter().chain(&s.end).all(|v| v.is_finite())));
         assert!(segments.iter().all(|s| s.start_t.is_finite() && s.end_t.is_finite()));
+    }
+
+    #[test]
+    fn a_masked_style_bridges_each_interior_gap_only() {
+        let mut scene = Scene::new();
+        let nan = f32::NAN;
+        scene.primary_mut().push(LineSeries {
+            masked: Some(MaskedLine { color: Some([1.0, 0.0, 0.0, 1.0]), width: None, style: LineStyle::Dashed }),
+            x: (0..7).map(|i| i as f32).collect(),
+            y: vec![nan, 1.0, 2.0, nan, nan, 5.0, nan],
+            color: [0.0, 0.0, 1.0, 1.0],
+            line: Some(Line { width: 2.0, style: LineStyle::Solid }),
+            marker: None,
+        });
+        let segments = Renderer::build_line_instances(scene.primary());
+        // 1-2 and the bridge 2-5; the leading and trailing runs get none.
+        assert_eq!(segments.len(), 2);
+        let bridge = segments[1];
+        assert_eq!((bridge.start, bridge.end), ([2.0, 2.0], [5.0, 5.0]));
+        assert_eq!((bridge.color, bridge.dashed, bridge.width), ([1.0, 0.0, 0.0, 1.0], 1.0, 2.0));
+        assert_eq!(segments[0].dashed, 0.0);
     }
 }

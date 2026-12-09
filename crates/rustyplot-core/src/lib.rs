@@ -18,9 +18,9 @@ pub use artist::{Artist, ArtistId};
 pub use axes::Axes2d;
 pub use colorbar::{BarPlacement, Colorbar, Side, Size};
 pub use heatmap::{AxisEdges, Coords, Corners, HeatmapSeries};
-pub use image::{Colormap, ImageSeries, Origin};
+pub use image::{Colormap, ImageSeries, MaskStyle, MaskedCells, Origin};
 pub use interaction::{Interaction, InteractionMode, PickHit};
-pub use scene::{Line, LineSeries, LineStyle, Marker, MarkerStyle, Scene, ScatterSeries, SeriesError};
+pub use scene::{Line, LineSeries, LineStyle, MaskedLine, Marker, MarkerStyle, Scene, ScatterSeries, SeriesError};
 pub use ticks::{format_ticks, nice_ticks};
 pub use view::{Rect, View2d, Viewport};
 

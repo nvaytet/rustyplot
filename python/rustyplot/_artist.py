@@ -25,6 +25,9 @@ from ._data import (
     to_extent,
     to_float32,
     format_size,
+    to_masked_fields,
+    to_masked_line,
+    underlying,
     to_heatmap_coords,
     to_point_colors,
     to_image,
@@ -65,6 +68,30 @@ def scatter_mapping(props: dict, passed: dict, mapped: bool) -> dict:
             )
         vmin = vmax = None
     return {"cmap": cmap, "vmin": vmin, "vmax": vmax}
+
+
+def masked_view(wire: dict) -> dict | None:
+    """The user-facing form of a stored `masked` style."""
+    if wire["cmap"]:
+        return {"cmap": wire["cmap"]}
+    if wire["color"]:
+        return {"color": tuple(wire["color"])}
+    return None
+
+
+def scatter_masked(old: dict, passed, mapped: bool) -> dict:
+    """The `masked` prop of a scatter. A mask style only restyles points
+    coloured by value, so asking for one with plain colours is an error;
+    a style left over from an earlier colour-by-value is dropped."""
+    if passed is _UNSET:
+        return old if mapped else to_masked_fields(None)
+    wire = to_masked_fields(passed)
+    if not mapped and (wire["color"] or wire["cmap"]):
+        raise ValueError(
+            "`masked` restyles points whose colour comes from values; with a plain colour "
+            "there is nothing to restyle. Pass one number per point as `color=`."
+        )
+    return wire
 
 
 class Artist:
@@ -187,6 +214,29 @@ class ColorMapped:
         return self._spec()["props"]
 
     @property
+    def masked(self) -> dict | None:
+        """How masked cells or points are drawn: `None` (hidden), `{"color":
+        ...}` or `{"cmap": ...}`. Assign the same to change it."""
+        return masked_view(self._props()["masked"])
+
+    @masked.setter
+    def masked(self, value) -> None:
+        self.set(masked=value)
+
+    def _mask_update(self, old: dict, masked, z, buffers: dict) -> tuple[dict, tuple]:
+        """The `masked` prop and the buffer changes for an update that sets
+        `masked` (unless unset) and, if `z` was passed, new data."""
+        wire = old["masked"] if masked is _UNSET else to_masked_fields(masked)
+        drop = ()
+        if z is not _UNSET:
+            under = underlying(z)
+            if under is None:
+                drop = ("masked",)
+            else:
+                buffers["masked"] = under.tobytes()
+        return wire, drop
+
+    @property
     def cmap(self) -> str:
         return self._props()["cmap"]
 
@@ -216,7 +266,7 @@ class ColorMapped:
 class ScatterArtist(ColorMapped, PointsArtist):
     """One set of scatter points, returned by [`Axes.scatter`][rustyplot.Axes.scatter]."""
 
-    _STYLE_KEYS = ("size", "color", "cmap", "vmin", "vmax")
+    _STYLE_KEYS = ("size", "color", "cmap", "vmin", "vmax", "masked")
 
     def __init__(self, figure, artist_id: int, size, color) -> None:
         super().__init__(figure, artist_id)
@@ -225,13 +275,15 @@ class ScatterArtist(ColorMapped, PointsArtist):
         self._size_arg = size
         self._color_arg = color
 
-    def _write(self, xs: np.ndarray, ys: np.ndarray, size=None, color=None, **mapping) -> None:
+    def _write(self, xs: np.ndarray, ys: np.ndarray, size=None, color=None, masked=_UNSET, **mapping) -> None:
         n = xs.size
         buffers = self._spec()["buffers"]
         old_n = len(buffers["x"]) // 4
         new_size = self._size_arg if size is None else size
         new_color = self._color_arg if color is None else color
+        under = underlying(new_color) if color is not None else None
         if color is None and n == old_n:
+            under = from_bytes(buffers["masked"]) if "masked" in buffers else None
             # Colours unchanged: reuse what was sent, not the caller's array,
             # which they may since have modified in place.
             new_color = (
@@ -244,17 +296,19 @@ class ScatterArtist(ColorMapped, PointsArtist):
         sizes = self._broadcast(to_sizes, new_size, n, old_n, "size")
         colors, values = self._broadcast(to_point_colors, new_color, n, old_n, "color")
         props = scatter_mapping(self._props(), mapping, values is not None)
+        props["masked"] = scatter_masked(self._props()["masked"], masked, values is not None)
 
         self._size_arg, self._color_arg = new_size, new_color
         self._figure._update_artist(
             self._id,
             props=props,
-            drop_buffers=("color", "values"),
+            drop_buffers=("color", "values", "masked"),
             buffers={
                 "x": xs.tobytes(),
                 "y": ys.tobytes(),
                 "size": sizes.tobytes(),
                 **point_colour_buffers(colors, values),
+                **({} if under is None else {"masked": under.tobytes()}),
             },
         )
 
@@ -310,8 +364,29 @@ class ScatterArtist(ColorMapped, PointsArtist):
 class LineArtist(PointsArtist):
     """One line, returned by [`Axes.plot`][rustyplot.Axes.plot]."""
 
-    def _write(self, xs: np.ndarray, ys: np.ndarray) -> None:
-        self._figure._update_artist(self._id, buffers={"x": xs.tobytes(), "y": ys.tobytes()})
+    _STYLE_KEYS = ("masked",)
+
+    def _write(self, xs: np.ndarray, ys: np.ndarray, masked=_UNSET) -> None:
+        props = None if masked is _UNSET else {"masked": to_masked_line(masked)}
+        self._figure._update_artist(self._id, props=props, buffers={"x": xs.tobytes(), "y": ys.tobytes()})
+
+    @property
+    def masked(self) -> dict | None:
+        """How the gaps left by masked points are bridged, as a dict with
+        `style`, `width` (or `None`: the line's) and `color` (`None`: the
+        line's); `None` leaves them empty. Assign a dict to change it."""
+        wire = self._spec()["props"]["masked"]
+        if not wire["style"]:
+            return None
+        return {
+            "style": wire["style"],
+            "width": wire["width"],
+            "color": tuple(wire["color"]) or None,
+        }
+
+    @masked.setter
+    def masked(self, value) -> None:
+        self.set(masked=value)
 
 
 class ScalarFieldArtist(ColorMapped, Artist):
@@ -358,7 +433,7 @@ class ImageArtist(ScalarFieldArtist):
     def origin(self, value: str) -> None:
         self.set(origin=value)
 
-    def set(self, *, z=_UNSET, extent=_UNSET, origin=_UNSET, cmap=_UNSET, vmin=_UNSET, vmax=_UNSET):
+    def set(self, *, z=_UNSET, extent=_UNSET, origin=_UNSET, cmap=_UNSET, vmin=_UNSET, vmax=_UNSET, masked=_UNSET):
         """Change several properties in one update, and so one redraw.
 
         >>> img.set(z=new_frame, vmin=0, vmax=1)
@@ -384,6 +459,7 @@ class ImageArtist(ScalarFieldArtist):
             old["vmin"] if vmin is unset else vmin,
             old["vmax"] if vmax is unset else vmax,
         )
+        new_masked, drop = self._mask_update(old, masked, z, buffers)
         self._figure._update_artist(
             self._id,
             props={
@@ -394,8 +470,10 @@ class ImageArtist(ScalarFieldArtist):
                 "cmap": new_cmap,
                 "vmin": new_vmin,
                 "vmax": new_vmax,
+                "masked": new_masked,
             },
             buffers=buffers,
+            drop_buffers=drop,
         )
         self._extent_arg = extent_arg
         return self
@@ -446,6 +524,7 @@ class HeatmapArtist(ScalarFieldArtist):
         cmap=_UNSET,
         vmin=_UNSET,
         vmax=_UNSET,
+        masked=_UNSET,
     ):
         """Change several properties in one update, and so one redraw.
 
@@ -481,6 +560,7 @@ class HeatmapArtist(ScalarFieldArtist):
         )
         if z is not unset:
             buffers["z"] = data.tobytes()
+        new_masked, drop = self._mask_update(old, masked, z, buffers)
         self._figure._update_artist(
             self._id,
             props={
@@ -490,8 +570,10 @@ class HeatmapArtist(ScalarFieldArtist):
                 "cmap": new_cmap,
                 "vmin": new_vmin,
                 "vmax": new_vmax,
+                "masked": new_masked,
             },
             buffers=buffers,
+            drop_buffers=drop,
         )
         return self
 

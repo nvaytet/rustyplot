@@ -11,6 +11,7 @@ from ._artist import (
     ScatterArtist,
     point_colour_buffers,
     scatter_mapping,
+    scatter_masked,
 )
 from ._data import (
     COLORMAPS,
@@ -23,9 +24,12 @@ from ._data import (
     to_float32,
     to_heatmap_coords,
     to_image,
+    to_masked_fields,
+    to_masked_line,
     to_point_colors,
     to_size,
     to_sizes,
+    underlying,
 )
 
 _LINE_STYLES = ("solid", "dashed")
@@ -103,6 +107,7 @@ class Axes:
         cmap: str = "viridis",
         vmin: float | None = None,
         vmax: float | None = None,
+        masked: dict | None = None,
     ) -> ScatterArtist:
         """Draw points at `x`, `y` with the given pixel `size` and `color`.
 
@@ -124,6 +129,11 @@ class Axes:
         >>> pts.y = new_y
         >>> hot = ax.scatter(x, y, color=temperature, cmap="magma")
         >>> cb = ax.colorbar(hot, label="T [K]")
+
+        Masked numpy arrays hide their masked points: a masked `x` or `y`
+        always, a masked `color` unless `masked` says how to draw them,
+        `{"color": "#808080"}` or `{"cmap": "gray"}` (the data under the
+        mask, through another colormap, with the same limits).
         """
         xs = to_float32(x, "x")
         ys = to_float32(y, "y")
@@ -133,6 +143,8 @@ class Axes:
         chosen = self._next_color() if color is None else color
         colors, values = to_point_colors(chosen, xs.size)
         props = scatter_mapping({}, {"cmap": cmap, "vmin": vmin, "vmax": vmax}, values is not None)
+        props["masked"] = scatter_masked({}, masked, values is not None)
+        under = underlying(chosen)
         artist_id = self._figure._add_artist(
             self._index,
             "scatter",
@@ -142,6 +154,7 @@ class Axes:
                 "y": ys.tobytes(),
                 "size": sizes.tobytes(),
                 **point_colour_buffers(colors, values),
+                **({} if under is None else {"masked": under.tobytes()}),
             },
         )
         if color is None:
@@ -156,6 +169,7 @@ class Axes:
         cmap: str = "viridis",
         vmin: float | None = None,
         vmax: float | None = None,
+        masked: dict | None = None,
     ) -> ImageArtist:
         """Draw a 2-D array as an image of equally sized pixels.
 
@@ -174,8 +188,15 @@ class Axes:
 
         >>> img = ax.image(z)
         >>> img.cmap = "magma"
+
+        Pixels that are NaN or masked (a numpy masked array) are left empty.
+        `masked={"color": "#808080"}` paints masked pixels that colour, and
+        `masked={"cmap": "gray"}` shows the data under the mask through
+        another colormap with the same limits.
         """
         data = to_image(z)
+        under = underlying(z)
+        mask_props = to_masked_fields(masked)
         ny, nx = data.shape
         resolved_extent = to_extent(extent, nx, ny)
         check_choice(origin, ORIGINS, "origin")
@@ -192,8 +213,9 @@ class Axes:
                 "cmap": cmap,
                 "vmin": vmin,
                 "vmax": vmax,
+                "masked": mask_props,
             },
-            {"z": data.tobytes()},
+            {"z": data.tobytes(), **({} if under is None else {"masked": under.tobytes()})},
         )
         return ImageArtist(self._figure, artist_id, None if extent is None else resolved_extent)
 
@@ -273,6 +295,7 @@ class Axes:
         cmap: str = "viridis",
         vmin: float | None = None,
         vmax: float | None = None,
+        masked: dict | None = None,
     ) -> HeatmapArtist:
         """Draw a 2-D array on a grid whose cells may differ in size or shape.
 
@@ -292,7 +315,7 @@ class Axes:
         not drawn. To leave a cell out of a curvilinear grid, set its `z` to
         NaN.
 
-        Colouring and NaN handling are as for `image`.
+        Colouring, NaN and masked data (`masked=`) are as for `image`.
 
         >>> hm = ax.heatmap(np.logspace(0, 3, 51), np.arange(11), z)
         >>> hm.cmap = "magma"
@@ -300,6 +323,8 @@ class Axes:
         >>> ax.heatmap(r * np.cos(theta), r * np.sin(theta), z)  # (40, 20) cells
         """
         data = to_image(z)
+        under = underlying(z)
+        mask_props = to_masked_fields(masked)
         ny, nx = data.shape
         xs, ys, coord_shape = to_heatmap_coords(x, y, nx, ny)
         check_choice(cmap, COLORMAPS, "cmap")
@@ -314,13 +339,25 @@ class Axes:
                 "cmap": cmap,
                 "vmin": vmin,
                 "vmax": vmax,
+                "masked": mask_props,
             },
-            {"z": data.tobytes(), "x": xs.tobytes(), "y": ys.tobytes()},
+            {
+                "z": data.tobytes(),
+                "x": xs.tobytes(),
+                "y": ys.tobytes(),
+                **({} if under is None else {"masked": under.tobytes()}),
+            },
         )
         return HeatmapArtist(self._figure, artist_id)
 
     def plot(
-        self, x, y, line: dict | bool | None = True, marker: dict | None = None, color=None
+        self,
+        x,
+        y,
+        line: dict | bool | None = True,
+        marker: dict | None = None,
+        color=None,
+        masked: dict | None = None,
     ) -> LineArtist:
         """Draw a polyline through `x`, `y`.
 
@@ -341,6 +378,12 @@ class Axes:
 
         >>> line = ax.plot(x, y)
         >>> line.y = new_y
+
+        Masked entries of a numpy masked array leave a gap. `masked` instead
+        bridges each gap with one segment: `{"style": "dashed", "width": 1,
+        "color": "#808080"}`, any of which may be left out (a dashed bridge
+        in the line's own colour and width by default; `{}` is enough).
+        Masked runs at either end have nothing to bridge to.
         """
         xs = to_float32(x, "x")
         ys = to_float32(y, "y")
@@ -353,6 +396,7 @@ class Axes:
                 "`plot()` was given `line=None` and no `marker`, so there is nothing to "
                 "draw; drop `line=None` for a solid line, or pass `marker={'style': 'o'}`."
             )
+        mask_props = to_masked_line(masked)
         chosen = line_color if line_color is not None else color
         if chosen is None:
             chosen = self._next_color()
@@ -369,6 +413,7 @@ class Axes:
                 "style": style,
                 "marker": marker_style,
                 "marker_size": marker_size,
+                "masked": mask_props,
             },
             {"x": xs.tobytes(), "y": ys.tobytes(), "color": colors.tobytes()},
         )

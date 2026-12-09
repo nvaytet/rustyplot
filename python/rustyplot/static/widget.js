@@ -173,7 +173,10 @@ async function render({ model, el }) {
                 asFloat32(b.values),
                 p.cmap,
                 p.vmin ?? undefined,
-                p.vmax ?? undefined
+                p.vmax ?? undefined,
+                asFloat32(b.masked),
+                Float32Array.from(p.masked.color),
+                p.masked.cmap
             );
         } else if (spec.kind === "line") {
             const p = spec.props;
@@ -186,7 +189,10 @@ async function render({ model, el }) {
                 p.width,
                 p.style,
                 p.marker,
-                p.marker_size
+                p.marker_size,
+                p.masked.style,
+                p.masked.width ?? undefined,
+                Float32Array.from(p.masked.color)
             );
         } else if (spec.kind === "image") {
             const p = spec.props;
@@ -200,7 +206,10 @@ async function render({ model, el }) {
                 p.origin,
                 p.cmap,
                 p.vmin ?? undefined,
-                p.vmax ?? undefined
+                p.vmax ?? undefined,
+                asFloat32(b.masked),
+                Float32Array.from(p.masked.color),
+                p.masked.cmap
             );
         } else if (spec.kind === "heatmap") {
             const p = spec.props;
@@ -217,7 +226,10 @@ async function render({ model, el }) {
                     p.coord_shape[1],
                     p.cmap,
                     p.vmin ?? undefined,
-                    p.vmax ?? undefined
+                    p.vmax ?? undefined,
+                    asFloat32(b.masked),
+                    Float32Array.from(p.masked.color),
+                    p.masked.cmap
                 );
             } else {
                 plot.set_heatmap(
@@ -230,7 +242,10 @@ async function render({ model, el }) {
                     asFloat32(b.y),
                     p.cmap,
                     p.vmin ?? undefined,
-                    p.vmax ?? undefined
+                    p.vmax ?? undefined,
+                    asFloat32(b.masked),
+                    Float32Array.from(p.masked.color),
+                    p.masked.cmap
                 );
             }
         } else if (spec.kind === "colorbar") {

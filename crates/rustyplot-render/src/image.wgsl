@@ -30,6 +30,9 @@ struct Params {
     mode: u32,
     // v is multiplied by this first, to keep the scale normal for huge ranges
     pre: f32,
+    // non-zero: visible cells are `flat` rather than looked up
+    flat_on: u32,
+    flat: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -127,6 +130,9 @@ fn locate(in: VsOut) -> vec2<u32> {
 fn shade(v: f32) -> vec4<f32> {
     if (bitcast<u32>(v) & 0x7f800000u) == 0x7f800000u {
         discard;
+    }
+    if p.flat_on != 0u {
+        return p.flat;
     }
     let t = clamp((v * p.pre - p.clim.x) * p.clim.y, 0.0, 1.0);
     let idx = u32(t * 255.0 + 0.5);

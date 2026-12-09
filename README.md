@@ -92,6 +92,20 @@ has a gap, a scatter point is skipped, and an image or heatmap cell is left empt
 Autoscaling and colour limits ignore them, and so does click picking. NaN behaves the same
 way.
 
+`masked=` says how to draw them instead:
+
+```python
+ax.plot(x, y_masked, masked={"style": "dashed", "color": "#808080"})   # bridge each gap
+ax.scatter(x, y, color=values_masked, masked={"cmap": "gray"})        # data under the mask
+ax.image(z_masked, masked={"color": "#ff0000"})                       # flat colour
+```
+
+Lines take any of `style` (default `"dashed"`), `width` and `color`; a masked run at either
+end has nothing to bridge. Scatters, images and heatmaps take a `color`, or a `cmap` that
+shows the data under the mask with the same limits. A scatter point with a masked `x` or `y`
+is always hidden, and `masked=` on a scatter needs per-point values to restyle. Masked
+entries whose underlying value is NaN stay hidden. It is also a property: `img.masked = None`.
+
 ### Images
 
 `ax.image(z)` draws a 2-D array as equally sized pixels, like matplotlib's `imshow`:

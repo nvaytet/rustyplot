@@ -95,6 +95,38 @@ pub(crate) fn check_clim(vmin: Option<f32>, vmax: Option<f32>) -> Result<(), Str
     Ok(())
 }
 
+/// How masked cells, or points, are drawn instead of being hidden.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MaskStyle {
+    /// One flat RGBA colour.
+    Color([f32; 4]),
+    /// The values underneath the mask, through another colormap and the
+    /// same colour limits as the unmasked data.
+    Cmap(Colormap),
+}
+
+/// The masked entries of a scalar field, for drawing in a [`MaskStyle`].
+/// The main `z` (or `values`) holds NaN there, which is what hides them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MaskedCells {
+    /// Same length as the field: the data under the mask, NaN elsewhere.
+    pub values: Vec<f32>,
+    pub style: MaskStyle,
+}
+
+impl MaskedCells {
+    /// Reports a length that does not match the field `n`.
+    pub(crate) fn check_len(&self, n: usize) -> Result<(), String> {
+        match self.values.len() == n {
+            true => Ok(()),
+            false => Err(format!(
+                "masked values have {} entries but the data has {n}",
+                self.values.len()
+            )),
+        }
+    }
+}
+
 /// Scalar data on a regular grid, drawn as one textured quad.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ImageSeries {
@@ -110,6 +142,7 @@ pub struct ImageSeries {
     /// Colour limits; `None` takes the finite min or max of `z`.
     pub vmin: Option<f32>,
     pub vmax: Option<f32>,
+    pub masked: Option<MaskedCells>,
 }
 
 impl ImageSeries {
@@ -128,6 +161,7 @@ impl ImageSeries {
             cmap: Colormap::Viridis,
             vmin: None,
             vmax: None,
+            masked: None,
         }
     }
 
@@ -157,6 +191,9 @@ impl ImageSeries {
                  use `origin` to choose which end holds row 0, rather than reversing the extent",
                 self.extent
             ));
+        }
+        if let Some(m) = &self.masked {
+            m.check_len(self.z.len()).or_else(bad)?;
         }
         check_clim(self.vmin, self.vmax).or_else(bad)
     }

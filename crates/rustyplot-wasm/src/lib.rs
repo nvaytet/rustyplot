@@ -6,7 +6,7 @@
 #![cfg(target_arch = "wasm32")]
 
 use rustyplot_core::{
-    Artist, ArtistId, Backend, Colorbar, Colormap, HeatmapSeries, ImageSeries, Interaction, Origin, Line, LineSeries, LineStyle, Marker, MarkerStyle,
+    Artist, ArtistId, Backend, Colorbar, Colormap, HeatmapSeries, ImageSeries, Interaction, Origin, Line, LineSeries, LineStyle, Marker, MarkerStyle, MaskStyle, MaskedCells, MaskedLine,
     Scene, ScatterSeries, Side, Size, View2d, Viewport,
 };
 use wasm_bindgen::prelude::*;
@@ -24,6 +24,27 @@ pub struct Plot {
     scene: Scene,
     interaction: Interaction,
     revision: u64,
+}
+
+/// Builds the style of masked cells or points: a flat colour (4 elements),
+/// a colormap name, or neither (`None`, masked data stays hidden).
+fn mask_style(color: &[f32], cmap: &str) -> Result<Option<MaskStyle>, JsError> {
+    match (color.len(), cmap) {
+        (0, "") => Ok(None),
+        (4, "") => Ok(Some(MaskStyle::Color([color[0], color[1], color[2], color[3]]))),
+        (0, name) => Colormap::from_name(name)
+            .map(|c| Some(MaskStyle::Cmap(c)))
+            .ok_or_else(|| JsError::new(&format!("unknown colormap {name:?}; available: {}", Colormap::names()))),
+        _ => Err(JsError::new("give a masked colour (4 elements) or a masked colormap, not both")),
+    }
+}
+
+/// The data under a mask, kept only when a style says to draw it.
+fn masked_cells(values: &[f32], color: &[f32], cmap: &str) -> Result<Option<MaskedCells>, JsError> {
+    if values.is_empty() {
+        return Ok(None);
+    }
+    Ok(mask_style(color, cmap)?.map(|style| MaskedCells { values: values.to_vec(), style }))
 }
 
 fn axes_index(scene: &Scene, axes: usize) -> Result<usize, JsError> {
@@ -117,6 +138,9 @@ impl Plot {
         cmap: &str,
         vmin: Option<f32>,
         vmax: Option<f32>,
+        masked_values: &[f32],
+        mask_color: &[f32],
+        mask_cmap: &str,
     ) -> Result<(), JsError> {
         let n = x.len();
         let mapped = !values.is_empty();
@@ -147,6 +171,7 @@ impl Plot {
                     color.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect()
                 },
                 values: mapped.then(|| values.to_vec()),
+                masked: masked_cells(masked_values, mask_color, mask_cmap)?,
                 cmap,
                 vmin,
                 vmax,
@@ -170,6 +195,9 @@ impl Plot {
         line_style: &str,
         marker: &str,
         marker_size: f32,
+        masked_style: &str,
+        masked_width: Option<f32>,
+        masked_color: &[f32],
     ) -> Result<(), JsError> {
         if color.len() != 4 {
             return Err(JsError::new(&format!(
@@ -205,10 +233,28 @@ impl Plot {
                 )));
             }
         };
+        let masked = match masked_style {
+            "" => None,
+            "solid" | "dashed" => Some(MaskedLine {
+                color: match masked_color.len() {
+                    0 => None,
+                    4 => Some([masked_color[0], masked_color[1], masked_color[2], masked_color[3]]),
+                    n => return Err(JsError::new(&format!("a masked colour has 4 elements, got {n}"))),
+                },
+                width: masked_width,
+                style: if masked_style == "dashed" { LineStyle::Dashed } else { LineStyle::Solid },
+            }),
+            other => {
+                return Err(JsError::new(&format!(
+                    "unsupported masked line style '{other}'; supported styles are: \"solid\", \"dashed\""
+                )));
+            }
+        };
         self.set_artist(
             axes,
             id,
             Artist::Line(LineSeries {
+                masked,
                 x: x.to_vec(),
                 y: y.to_vec(),
                 color: [color[0], color[1], color[2], color[3]],
@@ -234,6 +280,9 @@ impl Plot {
         cmap: &str,
         vmin: Option<f32>,
         vmax: Option<f32>,
+        masked_values: &[f32],
+        mask_color: &[f32],
+        mask_cmap: &str,
     ) -> Result<(), JsError> {
         let origin = match origin {
             "lower" => Origin::Lower,
@@ -272,6 +321,7 @@ impl Plot {
                 cmap,
                 vmin,
                 vmax,
+                masked: masked_cells(masked_values, mask_color, mask_cmap)?,
             }),
         )
     }
@@ -292,6 +342,9 @@ impl Plot {
         cmap: &str,
         vmin: Option<f32>,
         vmax: Option<f32>,
+        masked_values: &[f32],
+        mask_color: &[f32],
+        mask_cmap: &str,
     ) -> Result<(), JsError> {
         let cmap = Colormap::from_name(cmap).ok_or_else(|| {
             JsError::new(&format!(
@@ -311,6 +364,7 @@ impl Plot {
         heatmap.cmap = cmap;
         heatmap.vmin = vmin;
         heatmap.vmax = vmax;
+        heatmap.masked = masked_cells(masked_values, mask_color, mask_cmap)?;
         self.set_artist(axes, id, Artist::Heatmap(heatmap))
     }
 
@@ -332,6 +386,9 @@ impl Plot {
         cmap: &str,
         vmin: Option<f32>,
         vmax: Option<f32>,
+        masked_values: &[f32],
+        mask_color: &[f32],
+        mask_cmap: &str,
     ) -> Result<(), JsError> {
         let max = self.renderer.max_image_dimension();
         if nx >= max || ny >= max {
@@ -349,6 +406,7 @@ impl Plot {
         })?;
         heatmap.vmin = vmin;
         heatmap.vmax = vmax;
+        heatmap.masked = masked_cells(masked_values, mask_color, mask_cmap)?;
         self.set_artist(axes, id, Artist::Heatmap(heatmap))
     }
 

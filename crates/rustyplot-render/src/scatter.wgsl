@@ -17,9 +17,11 @@ struct Params {
     pre: f32,
     cmap: u32,
     mapped: u32,
+    // how masked points are coloured: 0 not at all, 1 `mcolor`, 2 `mcmap`
+    mmode: u32,
+    mcmap: u32,
     _p0: u32,
-    _p1: u32,
-    _p2: u32,
+    mcolor: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -31,6 +33,7 @@ struct VsOut {
     @location(0) uv: vec2<f32>,
     @location(1) color: vec4<f32>,
     @location(2) @interpolate(flat) value: f32,
+    @location(3) @interpolate(flat) masked: f32,
 };
 
 @vertex
@@ -40,6 +43,7 @@ fn vs_main(
     @location(1) size: f32,
     @location(2) color: vec4<f32>,
     @location(3) value: f32,
+    @location(4) masked: f32,
 ) -> VsOut {
     var corners = array<vec2<f32>, 4>(
         vec2<f32>(-1.0, -1.0),
@@ -59,6 +63,7 @@ fn vs_main(
     out.uv = corner;
     out.color = color;
     out.value = value;
+    out.masked = masked;
     return out;
 }
 
@@ -73,8 +78,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
     var color = in.color;
     if p.mapped != 0u {
-        let t = clamp((in.value * p.pre - p.clim.x) * p.clim.y, 0.0, 1.0);
-        color = textureLoad(lut_tex, vec2<u32>(u32(t * 255.0 + 0.5), p.cmap), 0);
+        if in.masked > 0.5 && p.mmode == 1u {
+            color = p.mcolor;
+        } else {
+            let t = clamp((in.value * p.pre - p.clim.x) * p.clim.y, 0.0, 1.0);
+            let row = select(p.cmap, p.mcmap, in.masked > 0.5);
+            color = textureLoad(lut_tex, vec2<u32>(u32(t * 255.0 + 0.5), row), 0);
+        }
     }
     return vec4<f32>(color.rgb, color.a * alpha);
 }

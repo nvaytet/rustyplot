@@ -7,7 +7,7 @@
 //! corner has its own position. The renderer only ever sees the normalised
 //! forms.
 
-use crate::image::{Colormap, check_clim, resolve_clim};
+use crate::image::{Colormap, MaskedCells, check_clim, resolve_clim};
 use crate::scene::SeriesError;
 
 /// One axis of a grid in canonical form.
@@ -239,6 +239,7 @@ pub struct HeatmapSeries {
     /// Colour limits; `None` takes the finite min or max of `z`.
     pub vmin: Option<f32>,
     pub vmax: Option<f32>,
+    pub masked: Option<MaskedCells>,
 }
 
 impl HeatmapSeries {
@@ -251,6 +252,7 @@ impl HeatmapSeries {
             cmap: Colormap::Viridis,
             vmin: None,
             vmax: None,
+            masked: None,
         };
         series.validate()?;
         Ok(series)
@@ -306,6 +308,9 @@ impl HeatmapSeries {
         };
         if !fits {
             return bad("cell coordinates do not match the shape of `z`".into());
+        }
+        if let Some(m) = &self.masked {
+            m.check_len(self.z.len()).or_else(bad)?;
         }
         check_clim(self.vmin, self.vmax).or_else(bad)
     }

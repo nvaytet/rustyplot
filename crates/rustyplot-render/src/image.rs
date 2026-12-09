@@ -4,7 +4,9 @@
 //! this and a heatmap just adds two edge textures.
 
 use bytemuck::{Pod, Zeroable};
-use rustyplot_core::{Artist, ArtistId, Axes2d, Coords, HeatmapSeries, ImageSeries, Origin};
+use rustyplot_core::{
+    Artist, ArtistId, Axes2d, Coords, HeatmapSeries, ImageSeries, MaskStyle, MaskedCells, Origin,
+};
 use wgpu::util::DeviceExt;
 
 /// Rows of 256 sRGBA bytes, in the order of `Colormap::ALL`. Regenerate with
@@ -24,8 +26,14 @@ struct ImageParams {
     /// `MODE_AFFINE`, `MODE_EDGES` or `MODE_CORNERS`.
     mode: u32,
     pre: f32,
-    _pad: [u32; 3],
+    /// Non-zero: every visible cell is `flat` instead of a colormap lookup.
+    flat_on: u32,
+    _pad: [u32; 2],
+    flat: [f32; 4],
 }
+
+/// Which draw of an artist: its data, or the cells it has masked.
+pub(crate) type GridKey = (ArtistId, bool);
 
 const MODE_AFFINE: u32 = 0;
 const MODE_EDGES: u32 = 1;
@@ -41,6 +49,7 @@ pub(crate) struct Grid<'a> {
     cmap: u32,
     flip: (bool, bool),
     coords: GridCoords<'a>,
+    flat: Option<[f32; 4]>,
 }
 
 /// How a grid says where its cells are.
@@ -75,6 +84,7 @@ impl<'a> Grid<'a> {
             cmap: img.cmap.index(),
             flip: (false, matches!(img.origin, Origin::Upper)),
             coords: GridCoords::Uniform,
+            flat: None,
         }
     }
 
@@ -96,22 +106,37 @@ impl<'a> Grid<'a> {
             cmap: h.cmap.index(),
             flip,
             coords,
+            flat: None,
         }
+    }
+
+    /// The same cells drawn from the data under a mask, in its style. The
+    /// colour limits stay those of the unmasked data.
+    fn masked_layer(&self, m: &'a MaskedCells) -> Self {
+        let (cmap, flat) = match m.style {
+            MaskStyle::Cmap(c) => (c.index(), None),
+            MaskStyle::Color(rgba) => (self.cmap, Some(rgba)),
+        };
+        Self { z: &m.values, cmap, flat, coords: self.coords, ..*self }
     }
 
     /// The colour scale of a colorbar as a one-cell-wide grid: `z` holds
     /// [`gradient_values`], running up a vertical bar or along a horizontal one.
     pub(crate) fn gradient(z: &'a [f32], vertical: bool, cmap: u32) -> Self {
         let (nx, ny) = if vertical { (1, z.len()) } else { (z.len(), 1) };
-        Self { z, nx, ny, extent: [0.0, 1.0, 0.0, 1.0], clim: (0.0, 1.0), cmap, flip: (false, false), coords: GridCoords::Uniform }
+        Self { z, nx, ny, extent: [0.0, 1.0, 0.0, 1.0], clim: (0.0, 1.0), cmap, flip: (false, false), coords: GridCoords::Uniform, flat: None }
     }
 
     /// The grid artists of one axes, in draw-list order.
-    pub(crate) fn of_axes(axes: &'a Axes2d) -> impl Iterator<Item = (ArtistId, Grid<'a>)> {
-        axes.artists.iter().filter_map(|(id, a)| match a {
-            Artist::Image(i) => Some((*id, Grid::image(i))),
-            Artist::Heatmap(h) => Some((*id, Grid::heatmap(h))),
-            _ => None,
+    pub(crate) fn of_axes(axes: &'a Axes2d) -> impl Iterator<Item = (GridKey, Grid<'a>)> {
+        axes.artists.iter().flat_map(|(id, a)| {
+            let (main, masked) = match a {
+                Artist::Image(i) => (Grid::image(i), i.masked.as_ref()),
+                Artist::Heatmap(h) => (Grid::heatmap(h), h.masked.as_ref()),
+                _ => return Vec::new(),
+            };
+            let layer = masked.map(|m| ((*id, true), main.masked_layer(m)));
+            std::iter::once(((*id, false), main)).chain(layer).collect()
         })
     }
 
@@ -149,7 +174,9 @@ impl ImageParams {
             flip_y: img.flip.1 as u32,
             mode: img.coords.mode(),
             pre,
-            _pad: [0; 3],
+            flat_on: img.flat.is_some() as u32,
+            _pad: [0; 2],
+            flat: img.flat.unwrap_or([0.0; 4]),
         }
     }
 }
@@ -173,7 +200,7 @@ pub(crate) fn clim_transform(clim: (f32, f32)) -> ([f32; 2], f32) {
 /// One image's resources. The texture is reused across updates of the same
 /// shape, so an animated image costs a `write_texture`, not an allocation.
 pub(crate) struct ImageGpu {
-    id: ArtistId,
+    id: GridKey,
     texture: wgpu::Texture,
     params: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
@@ -344,7 +371,7 @@ impl ImagePipeline {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         gpus: &mut Vec<ImageGpu>,
-        images: impl Iterator<Item = (ArtistId, Grid<'a>)>,
+        images: impl Iterator<Item = (GridKey, Grid<'a>)>,
     ) {
         let mut old = std::mem::take(gpus);
         let max = device.limits().max_texture_dimension_2d as usize;
@@ -401,7 +428,7 @@ impl ImagePipeline {
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        id: ArtistId,
+        id: GridKey,
         img: &Grid,
     ) -> ImageGpu {
         let texture = r32_texture(device, queue, "grid values", img.z, img.nx, img.ny);
@@ -550,7 +577,7 @@ fn write_texels(queue: &wgpu::Queue, texture: &wgpu::Texture, data: &[f32], widt
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use rustyplot_core::{Colormap, View2d, Viewport};
 
@@ -578,7 +605,7 @@ mod tests {
         let axes_layout = crate::uniform_bind_group_layout(&device, "test axes");
         let pipeline = ImagePipeline::new(&device, &queue, format, &axes_layout);
         let mut gpus = Vec::new();
-        pipeline.sync(&device, &queue, &mut gpus, [(ArtistId(0), img)].into_iter());
+        pipeline.sync(&device, &queue, &mut gpus, [((ArtistId(0), false), img)].into_iter());
 
         let uniforms = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: None,
@@ -652,7 +679,7 @@ mod tests {
         Some(data.chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]]).collect())
     }
 
-    fn pollster_block<F: std::future::Future>(f: F) -> F::Output {
+    pub(crate) fn pollster_block<F: std::future::Future>(f: F) -> F::Output {
         use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
         fn noop(_: *const ()) {}
         fn clone(_: *const ()) -> RawWaker {
@@ -705,6 +732,31 @@ mod tests {
         let upper = quadrants(&img, wgpu::TextureFormat::Rgba8Unorm).unwrap();
         assert!(close(upper[0], c(0)) && close(upper[1], c(1)), "{upper:?}");
         assert!(close(upper[2], c(2)) && close(upper[3], c(3)), "{upper:?}");
+    }
+
+    #[test]
+    fn masked_layer_draws_only_the_masked_cells_in_its_style() {
+        let nan = f32::NAN;
+        let mut img = ImageSeries::new(vec![nan, 1.0, 2.0, 3.0], 2, 2);
+        img.extent = [0.0, 2.0, 0.0, 2.0];
+        let draw = |img: &ImageSeries| {
+            let layer = Grid::image(img).masked_layer(img.masked.as_ref().unwrap());
+            let px = render(layer, View2d::new(0.0, 2.0, 0.0, 2.0), 64, 64, wgpu::TextureFormat::Rgba8Unorm)?;
+            Some([px[16 * 64 + 16], px[16 * 64 + 48], px[48 * 64 + 16], px[48 * 64 + 48]])
+        };
+        // Row 0 is at the bottom, so the masked cell is the bottom-left pixel.
+        img.masked = Some(MaskedCells { values: vec![0.0, nan, nan, nan], style: MaskStyle::Color([1.0, 0.0, 0.0, 1.0]) });
+        let Some(q) = draw(&img) else {
+            return;
+        };
+        assert_eq!(q[2], [255, 0, 0, 255], "{q:?}");
+        // Unmasked cells draw nothing, leaving the test target's magenta clear colour.
+        assert!([q[0], q[1], q[3]].iter().all(|p| *p == [255, 0, 255, 255]), "{q:?}");
+
+        // Through another colormap, with the limits of the unmasked data (1 to 3).
+        img.masked = Some(MaskedCells { values: vec![3.0, nan, nan, nan], style: MaskStyle::Cmap(Colormap::Gray) });
+        let q = draw(&img).unwrap();
+        assert!(close(q[2], lut(Colormap::Gray, 255)), "{q:?}");
     }
 
     #[test]
