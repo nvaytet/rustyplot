@@ -458,7 +458,7 @@ def test_a_rejected_style_leaves_the_artist_usable(data):
     fig, ax = rp.subplots()
     pts = ax.scatter(*data, size=4.0)
     with pytest.raises(ValueError):
-        pts.color = "red"  # named colours are not supported
+        pts.color = "not-a-colour"
     np.testing.assert_allclose(pts.color[0], [0x1F / 255, 0x77 / 255, 0xB4 / 255, 1.0], atol=1e-6)
     pts.y = np.arange(100, dtype=np.float64)
     np.testing.assert_allclose(pts.y, np.arange(100))
@@ -467,8 +467,8 @@ def test_a_rejected_style_leaves_the_artist_usable(data):
 def test_an_unsupported_colour_is_not_reported_as_a_length_problem(data):
     fig, ax = rp.subplots()
     pts = ax.scatter(*data)
-    with pytest.raises(ValueError, match="#rrggbb"):
-        pts.set(xy=np.zeros((5, 2)), color="red")
+    with pytest.raises(ValueError, match="unknown colour"):
+        pts.set(xy=np.zeros((5, 2)), color="not-a-colour")
 
 
 def test_returned_arrays_cannot_be_made_writeable(data):
@@ -978,3 +978,15 @@ def test_a_masked_bridge_needs_a_line_to_bridge():
 def test_matplotlib_alias_names_are_accepted():
     _, ax = rp.subplots()
     assert ax.image(np.zeros((2, 2)), cmap="grey").cmap == "grey"
+
+
+def test_html_colour_names_are_accepted_wherever_a_colour_is():
+    fig, ax = rp.subplots()
+    line = ax.plot([0, 1, 2], [0, 1, 2], color="Magenta", masked={"color": "rebeccapurple"})
+    assert line.masked["color"][:3] == pytest.approx((0.4, 0.2, 0.6))
+    pts = ax.scatter([0, 1], [0, 1], color="red")
+    np.testing.assert_allclose(pts.color, [[1, 0, 0, 1]] * 2)
+    with pytest.raises(ValueError, match="HTML colour name"):
+        ax.scatter([0, 1], [0, 1], color="mageta")
+    with pytest.raises(ValueError, match="#rrggbb"):
+        ax.scatter([0, 1], [0, 1], color="#12")

@@ -162,7 +162,7 @@ pts.set(color="#ff0000", size=10)   # several changes, one sync
 ```
 
 Scatter handles expose `x`, `y`, `xy`, `size` and `color`; line handles expose `x`, `y`
-and `xy`. Colours are `#rrggbb`/`#rrggbbaa` strings, an RGB(A) tuple, or a per-point
+and `xy`. Colours are `#rrggbb`/`#rrggbbaa` strings, HTML colour names (`"magenta"`), an RGB(A) tuple, or a per-point
 array; named colours are not supported yet.
 
 ### Batching updates

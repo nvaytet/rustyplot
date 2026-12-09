@@ -9,6 +9,7 @@ from __future__ import annotations
 import numpy as np
 
 from ._colormap_names import COLORMAPS
+from ._css_colors import CSS_COLORS
 
 # Libraries we intend to support natively later, detected to give a useful error now.
 _PLANNED = {
@@ -328,10 +329,22 @@ def from_bytes(data: bytes) -> np.ndarray:
 
 
 def _parse_hex(value: str) -> tuple[float, float, float, float]:
-    text = value.lstrip("#")
-    if len(text) not in (6, 8):
-        raise ValueError(f"`color` must be #rrggbb or #rrggbbaa, got {value!r}.")
-    channels = [int(text[i : i + 2], 16) / 255.0 for i in range(0, len(text), 2)]
+    """A colour string: `#rrggbb`, `#rrggbbaa` or an HTML colour name."""
+    if not value.startswith("#"):
+        named = CSS_COLORS.get(value.strip().lower())
+        if named is None:
+            raise ValueError(
+                f"unknown colour {value!r}: use #rrggbb, #rrggbbaa or an HTML colour name "
+                "such as 'magenta' or 'rebeccapurple'."
+            )
+        value = named
+    text = value[1:]
+    try:
+        if len(text) not in (6, 8):
+            raise ValueError
+        channels = [int(text[i : i + 2], 16) / 255.0 for i in range(0, len(text), 2)]
+    except ValueError:
+        raise ValueError(f"`color` must be #rrggbb or #rrggbbaa, got {value!r}.") from None
     if len(channels) == 3:
         channels.append(1.0)
     return tuple(channels)
