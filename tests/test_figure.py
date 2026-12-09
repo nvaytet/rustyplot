@@ -222,6 +222,20 @@ def test_an_explicit_colour_does_not_use_up_a_cycle_step(data):
     assert got[3] == rp._data.to_colors(rp._axes.COLOR_CYCLE[1], 1).ravel().tolist()
 
 
+def test_scatters_and_lines_share_the_colour_cycle(data):
+    fig, ax = rp.subplots()
+    ax.scatter(*data)
+    ax.plot(*data)
+    pts = ax.scatter(*data, color="#000000")
+    third = ax.scatter(*data)
+    got = [f32(a["buffers"]["color"])[:4].tolist() for a in artists(fig)]
+    want = [rp._data.to_colors(rp._axes.COLOR_CYCLE[i], 1).tolist() for i in (0, 1, 2)]
+    assert [got[0], got[1], got[3]] == want
+    # The default survives a change of point count.
+    third.xy = np.zeros((3, 2))
+    assert tuple(third.color[0]) == tuple(want[2])
+
+
 def test_the_colour_cycle_is_per_axes(data):
     fig, ax = rp.subplots(1, 2)
     ax[0].plot(*data)

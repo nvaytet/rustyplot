@@ -82,7 +82,8 @@ ax.plot(t, fitted, marker={"style": "o", "size": 4})
 ax.plot(t, samples, line=None, marker={"style": "o"})
 ```
 
-`scatter()` behaves the same way: every call adds a new scatter artist.
+`scatter()` behaves the same way: every call adds a new scatter artist, and it shares
+the colour cycle with `plot()`.
 
 ### Images
 

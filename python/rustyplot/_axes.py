@@ -86,8 +86,13 @@ class Axes:
     def __init__(self, figure, index: int) -> None:
         self._figure = figure
         self._index = index
-        # Lines drawn with a cycled colour; an explicit colour doesn't count.
+        # Lines and scatters drawn with a cycled colour; an explicit colour doesn't count.
         self._cycled = 0
+
+    def _next_color(self) -> str:
+        """The next colour of the cycle, shared by lines and scatters as in
+        matplotlib. Callers advance `_cycled` once their arguments validate."""
+        return COLOR_CYCLE[self._cycled % len(COLOR_CYCLE)]
 
     def scatter(
         self,
@@ -100,6 +105,9 @@ class Axes:
         vmax: float | None = None,
     ) -> ScatterArtist:
         """Draw points at `x`, `y` with the given pixel `size` and `color`.
+
+        Without `color`, the next of matplotlib's `C0`, `C1`, ... cycle is
+        used, shared with [`plot`][rustyplot.Axes.plot] within one axes.
 
         `color` is a single colour (`"#ff0000"`, an RGB(A) tuple), an
         `(n, 3|4)` array of colours, or a 1-D array of `n` numbers. Numbers
@@ -122,7 +130,8 @@ class Axes:
         if xs.size != ys.size:
             raise ValueError(f"`x` has {xs.size} elements but `y` has {ys.size}.")
         sizes = to_sizes(size, xs.size)
-        colors, values = to_point_colors(color, xs.size)
+        chosen = self._next_color() if color is None else color
+        colors, values = to_point_colors(chosen, xs.size)
         props = scatter_mapping({}, {"cmap": cmap, "vmin": vmin, "vmax": vmax}, values is not None)
         artist_id = self._figure._add_artist(
             self._index,
@@ -135,7 +144,9 @@ class Axes:
                 **point_colour_buffers(colors, values),
             },
         )
-        return ScatterArtist(self._figure, artist_id, size, color)
+        if color is None:
+            self._cycled += 1
+        return ScatterArtist(self._figure, artist_id, size, chosen)
 
     def image(
         self,
@@ -344,7 +355,7 @@ class Axes:
             )
         chosen = line_color if line_color is not None else color
         if chosen is None:
-            chosen = COLOR_CYCLE[self._cycled % len(COLOR_CYCLE)]
+            chosen = self._next_color()
         colors = to_colors(chosen, 1)
         # Counted only once the arguments have all validated.
         if line_color is None and color is None:
