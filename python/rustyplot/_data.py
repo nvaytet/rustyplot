@@ -128,6 +128,9 @@ def step_vertices(xs: np.ndarray, ys: np.ndarray, where: str | None) -> tuple[np
         y2 = np.repeat(ys, 2)
     elif nx == ny:
         where = check_choice("pre" if where is None else where, STEP_WHERE, "`where`")
+        # A sample with no x has no place to draw; its y must not leak into
+        # a neighbouring step as a spike.
+        ys = np.where(np.isfinite(xs), ys, np.float32(np.nan))
         x2 = np.repeat(xs, 2)
         y2 = np.repeat(ys, 2)
         if where == "pre":

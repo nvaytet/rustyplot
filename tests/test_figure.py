@@ -1050,3 +1050,24 @@ def test_step_uses_the_colour_cycle_and_masked_gaps():
     assert np.isnan(_drawn(fig, s)[1]).sum() == 2
     with pytest.raises(ValueError, match="only a line"):
         ax.step([0, 1], [0, 1], line=None)
+
+
+def test_step_snapshots_its_input_and_handles_xy_and_missing_x():
+    fig, ax = rp.subplots()
+    y = np.array([4, 5], dtype=np.float32)
+    s = ax.step(np.array([0, 1], dtype=np.float32), y)
+    y[0] = 9
+    assert s.y[0] == 4
+    s.y = y
+    y[0] = 7
+    assert s.y[0] == 9 and _drawn(fig, s)[1][0] == 9
+
+    s.xy = np.array([[0, 4], [1, 5]])
+    np.testing.assert_allclose(s.xy, [[0, 4], [1, 5]])
+    edges = ax.step([0, 1, 2], [4, 5])
+    with pytest.raises(ValueError, match="read `x` and `y`"):
+        edges.xy
+
+    spiky = ax.step([0, np.nan, 2], [1, 1000, 3], where="pre")
+    ys = _drawn(fig, spiky)[1]
+    assert not np.any(ys[np.isfinite(_drawn(fig, spiky)[0])] == 1000)

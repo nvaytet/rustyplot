@@ -412,11 +412,27 @@ class StepArtist(LineArtist):
 
     def __init__(self, figure, artist_id: int, xs: np.ndarray, ys: np.ndarray, where: str | None) -> None:
         super().__init__(figure, artist_id)
-        self._xs, self._ys, self._where = xs, ys, where
+        # Copies: `to_float32` may hand back the caller's own array.
+        self._xs, self._ys, self._where = xs.copy(), ys.copy(), where
 
     def _read_xy(self) -> tuple[np.ndarray, np.ndarray]:
         frozen = [np.frombuffer(a.tobytes(), dtype=np.float32) for a in (self._xs, self._ys)]
         return frozen[0], frozen[1]
+
+    @property
+    def xy(self) -> np.ndarray:
+        """Both coordinates as one read-only `(n, 2)` array; not available
+        while `x` holds bin edges, which has one more value than `y`."""
+        if self._xs.size != self._ys.size:
+            raise ValueError(
+                f"`x` has {self._xs.size} elements (bin edges) and `y` has {self._ys.size}, "
+                "so they do not pair up into points; read `x` and `y` instead."
+            )
+        return super().xy
+
+    @xy.setter
+    def xy(self, value) -> None:
+        self.set(xy=value)
 
     @property
     def where(self) -> str | None:
@@ -445,10 +461,7 @@ class StepArtist(LineArtist):
                 "supported: x, y, xy, where, masked."
             )
         if xy is not None:
-            raise ValueError(
-                "`xy` needs as many x values as y, which cannot express bin edges; "
-                "assign `x` and `y` with `.set(x=..., y=...)`."
-            )
+            x, y = to_xy(xy)
         xs = to_float32(x, "x") if x is not None else self._xs
         ys = to_float32(y, "y") if y is not None else self._ys
         new_where = self._where if where is _UNSET else where
@@ -460,7 +473,7 @@ class StepArtist(LineArtist):
             effective = where  # let step_vertices explain why this is rejected
         x2, y2 = step_vertices(xs, ys, effective)
         LineArtist._write(self, x2, y2, **kwargs)
-        self._xs, self._ys, self._where = xs, ys, new_where
+        self._xs, self._ys, self._where = xs.copy(), ys.copy(), new_where
         return self
 
 
