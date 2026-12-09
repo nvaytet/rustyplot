@@ -441,7 +441,7 @@ def test_a_rejected_style_leaves_the_artist_usable(data):
     pts = ax.scatter(*data, size=4.0)
     with pytest.raises(ValueError):
         pts.color = "red"  # named colours are not supported
-    np.testing.assert_allclose(pts.color[0], [0.12, 0.42, 0.78, 0.75], atol=1e-6)
+    np.testing.assert_allclose(pts.color[0], [0x1F / 255, 0x77 / 255, 0xB4 / 255, 1.0], atol=1e-6)
     pts.y = np.arange(100, dtype=np.float64)
     np.testing.assert_allclose(pts.y, np.arange(100))
 

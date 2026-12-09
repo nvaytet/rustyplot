@@ -262,7 +262,7 @@ def _parse_hex(value: str) -> tuple[float, float, float, float]:
 def to_colors(color, n: int) -> np.ndarray:
     """Return a flat float32 RGBA array of length `4 * n`."""
     if color is None:
-        color = (0.12, 0.42, 0.78, 0.75)
+        color = "#1f77b4"  # matplotlib's C0, opaque
     if isinstance(color, str):
         color = _parse_hex(color)
 
