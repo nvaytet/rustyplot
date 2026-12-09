@@ -50,16 +50,23 @@ pub fn build_chrome(axes: &Axes2d) -> Vec<ChromeInstance> {
     let rect = axes.rect;
     let mut instances = Vec::new();
 
-    // A closed box, centred on the plot edge. Each side extends half a
-    // spine width past the corners so they are filled in.
-    let w = SPINE_WIDTH;
-    let (left, top) = (rect.x - w / 2.0, rect.y - w / 2.0);
-    let (right, bottom) = (rect.x + rect.width - w / 2.0, rect.y + rect.height - w / 2.0);
+    // Chrome is drawn without antialiasing, so a rect with fractional edges
+    // is one or two pixels thick depending on where it happens to fall.
+    // Whole-pixel widths at whole-pixel positions keep every edge the same.
+    let w = SPINE_WIDTH.round().max(1.0);
+    let tick_w = TICK_WIDTH.round().max(1.0);
+    let snap = |v: f32| v.round();
+
+    // A closed box, centred on the plot edge. Each side extends past the
+    // corners so they are filled in.
+    let (left, top) = (snap(rect.x - w / 2.0), snap(rect.y - w / 2.0));
+    let (right, bottom) = (snap(rect.x + rect.width - w / 2.0), snap(rect.y + rect.height - w / 2.0));
+    let (box_w, box_h) = (right - left + w, bottom - top + w);
     for (x, y, width, height) in [
-        (left, top, w, rect.height + w),
-        (right, top, w, rect.height + w),
-        (left, top, rect.width + w, w),
-        (left, bottom, rect.width + w, w),
+        (left, top, w, box_h),
+        (right, top, w, box_h),
+        (left, top, box_w, w),
+        (left, bottom, box_w, w),
     ] {
         instances.push(ChromeInstance::new(x, y, width, height));
     }
@@ -71,9 +78,9 @@ pub fn build_chrome(axes: &Axes2d) -> Vec<ChromeInstance> {
             continue;
         }
         instances.push(ChromeInstance::new(
-            x - TICK_WIDTH / 2.0,
-            rect.y + rect.height,
-            TICK_WIDTH,
+            snap(x - tick_w / 2.0),
+            bottom + w,
+            tick_w,
             TICK_LENGTH,
         ));
     }
@@ -85,10 +92,10 @@ pub fn build_chrome(axes: &Axes2d) -> Vec<ChromeInstance> {
             continue;
         }
         instances.push(ChromeInstance::new(
-            rect.x - TICK_LENGTH,
-            y - TICK_WIDTH / 2.0,
+            left - TICK_LENGTH,
+            snap(y - tick_w / 2.0),
             TICK_LENGTH,
-            TICK_WIDTH,
+            tick_w,
         ));
     }
 
@@ -188,7 +195,11 @@ mod tests {
         }
         // Spines cover all four edges, corners included.
         let [x, y, w, h] = instances[1].rect;
-        assert!(x + w > r.x + r.width && y < r.y && y + h > r.y + r.height);
+        assert!(x + w >= r.x + r.width && y <= r.y && y + h >= r.y + r.height);
+        // Whole pixels everywhere, so no edge is thicker than another.
+        for inst in &instances[..4] {
+            assert!(inst.rect.iter().all(|v| v.fract() == 0.0), "{:?}", inst.rect);
+        }
     }
 
     #[test]
