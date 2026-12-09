@@ -305,11 +305,12 @@ impl LineSeries {
     }
 
     /// The `(lower, upper)` bar ends along one axis at point `i`, as offsets
-    /// from the point, when there is a bar to draw there.
+    /// from the point, when there is a bar to draw there: not for NaN, nor
+    /// for a zero-length bar. Bounds and drawing both go through this.
     pub fn error_at(range: &Option<ErrorRange>, i: usize) -> Option<(f32, f32)> {
         let r = range.as_ref()?;
         let (lo, hi) = (r.lower[i], r.upper[i]);
-        (lo.is_finite() && hi.is_finite()).then_some((lo, hi))
+        (lo.is_finite() && hi.is_finite() && lo + hi > 0.0).then_some((lo, hi))
     }
 
     /// Show masked points: where `x`/`y` are NaN but the matching entry of
@@ -616,6 +617,11 @@ mod tests {
             marker: None,
         };
         assert_eq!(Artist::Line(s.clone()).bounds().1, Some((9.0, 20.0)));
+        // A zero-length bar draws nothing, so it must not stretch the view either.
+        // Bars only, so the point at y=20 draws nothing.
+        s.line = None;
+        s.errors.as_mut().unwrap().y = Some(ErrorRange { lower: vec![1.0, 0.0], upper: vec![3.0, 0.0] });
+        assert_eq!(Artist::Line(s.clone()).bounds().1, Some((9.0, 13.0)));
         s.errors.as_mut().unwrap().y.as_mut().unwrap().upper.pop();
         assert!(matches!(s.validate(), Err(SeriesError::LengthMismatch { field: "yerr", .. })));
     }

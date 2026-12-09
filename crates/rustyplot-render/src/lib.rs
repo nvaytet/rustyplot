@@ -257,7 +257,8 @@ fn push_error_bars(axes: &Axes2d, l: &LineSeries, out: &mut Vec<LineInstance>) {
     let py = |y: f32| snap(rect.y + (view.y_max - y) / sy);
     let to_x = |p: f32| view.x_min + (p - rect.x) * sx;
     let to_y = |p: f32| view.y_max - (p - rect.y) * sy;
-    let half_cap = (e.cap / 2.0).round();
+    // The whole length is quantised, so an odd cap stays odd.
+    let half_cap = e.cap.round() / 2.0;
     let mut push = |a: [f32; 2], b: [f32; 2], color: [f32; 4]| {
         let ends = [[to_x(a[0]), to_y(a[1])], [to_x(b[0]), to_y(b[1])]];
         out.push(LineInstance { start: ends[0], end: ends[1], width, dashed: 0.0, color, start_t: 0.0, end_t: 0.0 });
@@ -265,7 +266,7 @@ fn push_error_bars(axes: &Axes2d, l: &LineSeries, out: &mut Vec<LineInstance>) {
     for i in (0..l.len()).filter(|&i| is_plotted(l.x[i], l.y[i])) {
         let (x, y) = (px(l.x[i]), py(l.y[i]));
         let color = e.color.unwrap_or(l.color_at(i));
-        if let Some((lo, hi)) = LineSeries::error_at(&e.x, i).filter(|(lo, hi)| lo + hi > 0.0) {
+        if let Some((lo, hi)) = LineSeries::error_at(&e.x, i) {
             let (a, b) = (px(l.x[i] - lo), px(l.x[i] + hi));
             push([a, y], [b, y], color);
             if half_cap > 0.0 {
@@ -274,7 +275,7 @@ fn push_error_bars(axes: &Axes2d, l: &LineSeries, out: &mut Vec<LineInstance>) {
                 }
             }
         }
-        if let Some((lo, hi)) = LineSeries::error_at(&e.y, i).filter(|(lo, hi)| lo + hi > 0.0) {
+        if let Some((lo, hi)) = LineSeries::error_at(&e.y, i) {
             let (a, b) = (py(l.y[i] - lo), py(l.y[i] + hi));
             push([x, a], [x, b], color);
             if half_cap > 0.0 {
@@ -1527,6 +1528,8 @@ impl Backend for Renderer {
     }
 
     fn draw(&mut self, scene: &Scene) -> Result<(), Self::Error> {
+        // Dash phases and error bar caps depend on the view and rect.
+        self.rebake_dash_phase(scene);
         self.render(scene)
     }
 }
@@ -1651,6 +1654,35 @@ mod tests {
         // Stems start and end on pixel centres.
         let screen_x = axes.rect.x + (bars[0].start[0] - axes.view.x_min) / axes.view.width() * axes.rect.width;
         assert!((screen_x.fract() - 0.5).abs() < 1e-3, "{screen_x}");
+    }
+
+    #[test]
+    fn odd_cap_lengths_are_kept() {
+        use rustyplot_core::{ErrorBars, ErrorRange};
+        for cap in [1.0, 3.0] {
+            let mut scene = Scene::new();
+            scene.primary_mut().rect = rustyplot_core::Rect::new(10.0, 20.0, 400.0, 300.0);
+            scene.primary_mut().view = rustyplot_core::View2d::new(0.0, 4.0, 0.0, 10.0);
+            let series = LineSeries {
+                errors: Some(ErrorBars {
+                    x: None,
+                    y: Some(ErrorRange { lower: vec![1.0], upper: vec![1.0] }),
+                    width: 1.0,
+                    color: None,
+                    cap,
+                }),
+                masked: None,
+                x: vec![2.0],
+                y: vec![5.0],
+                color: [0.0; 4],
+                line: None,
+                marker: None,
+            };
+            scene.primary_mut().push(series);
+            let bars = Renderer::build_line_instances(scene.primary());
+            let len = (bars[1].end[0] - bars[1].start[0]) * 100.0;
+            assert!((len - cap).abs() < 1e-3, "cap {cap} drew {len} px");
+        }
     }
 
     #[test]

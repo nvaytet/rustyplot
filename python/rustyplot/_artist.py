@@ -13,6 +13,8 @@ distinction between `plot()` and `set_data()`.
 
 from __future__ import annotations
 
+from types import MappingProxyType
+
 import numpy as np
 
 from ._data import (
@@ -465,10 +467,13 @@ class LineArtist(PointsArtist):
 
     @property
     def errorbars(self) -> dict:
-        """Error bar style: `width`, `cap` (in pixels) and `color`, which is
-        `None` while the bars follow the line."""
+        """Error bar style, read-only: `width`, `cap` (in pixels) and `color`,
+        which is `None` while the bars follow the line. Assign a dict to
+        change it."""
         wire = self._spec()["props"]["errorbars"]
-        return {"width": wire["width"], "cap": wire["cap"], "color": tuple(wire["color"]) or None}
+        return MappingProxyType(
+            {"width": wire["width"], "cap": wire["cap"], "color": tuple(wire["color"]) or None}
+        )
 
     @errorbars.setter
     def errorbars(self, value) -> None:

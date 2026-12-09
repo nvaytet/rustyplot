@@ -1127,6 +1127,13 @@ def test_error_bars_travel_as_buffers_and_read_back():
     assert line.errorbars == {"width": 1.0, "cap": 6.0, "color": None}
 
 
+def test_errorbars_style_is_read_only():
+    fig, ax = rp.subplots()
+    line = ax.plot([0, 1], [1, 2], yerr=1)
+    with pytest.raises(TypeError):
+        line.errorbars["cap"] = 0
+
+
 def test_error_bars_update_and_remove():
     fig, ax = rp.subplots()
     line = ax.plot([0, 1, 2], [1, 2, 3], yerr=[1, 2, 3])
