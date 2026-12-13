@@ -36,9 +36,9 @@ function showError(el, message) {
 const TOOLBAR_ICONS = {
     home: '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M12 3.2 3 11h2.5v9H10v-6h4v6h4.5v-9H21z"/></svg>',
     // Move arrows with a magnifier, since this one tool does both.
-    panZoom:
+    pan_zoom:
         '<svg viewBox="0 0 24 24"><path fill="currentColor" d="M9.5 3 12.5 6 11 6 11 8 13 8 13 6.5 16 9.5 13 12.5 13 11 11 11 11 13 12.5 13 9.5 16 6.5 13 8 13 8 11 6 11 6 12.5 3 9.5 6 6.5 6 8 8 8 8 6 6.5 6Z"/><circle cx="17.8" cy="17.8" r="3.2" fill="none" stroke="currentColor" stroke-width="1.6"/><line x1="20.1" y1="20.1" x2="22.4" y2="22.4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
-    boxZoom:
+    box_zoom:
         '<svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="2.5,2"/><line x1="14" y1="14" x2="20.5" y2="20.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
 };
 
@@ -395,32 +395,15 @@ async function render({ model, el }) {
     };
 
     // --- toolbar --------------------------------------------------------
-    // Home resets every axes' view to fit its data; the other two are a
-    // mutually exclusive pair of tools, matching the mode-gating in
-    // `rustyplot-core::interaction` so the native app's keyboard shortcuts
-    // (P/B) behave identically. Clicking the active tool turns it off
-    // (`""`, no tool), which also hands the wheel back to the page.
-    //
-    // Pan and wheel-zoom are one tool rather than two: they are not
-    // alternatives, and homing in on a region means alternating between
-    // them constantly, which a toolbar round-trip would make tedious.
-    const TOOLS = [
-        {
-            mode: "pan_zoom",
-            icon: TOOLBAR_ICONS.panZoom,
-            title: "Pan and zoom (drag to move, scroll to zoom)",
-        },
-        { mode: "box_zoom", icon: TOOLBAR_ICONS.boxZoom, title: "Box zoom (drag a rectangle)" },
-    ];
-    let activeMode = "";
-    const toolButtons = [];
-
-    const homeButton = document.createElement("button");
-    homeButton.className = "rustyplot-tool";
-    homeButton.type = "button";
-    homeButton.title = "Reset the view to fit the data";
-    homeButton.innerHTML = TOOLBAR_ICONS.home;
-    homeButton.addEventListener("click", () => {
+    // Python owns the description (`_toolbar`: visible, position, mode and
+    // the ordered button list); this only draws it. Home, pan_zoom and
+    // box_zoom run here, with no kernel round trip; any other button sends
+    // its name back. The two tools are mutually exclusive, matching the
+    // mode-gating in `rustyplot-core::interaction`, and clicking the active
+    // one turns it off (`""`, no tool), which hands the wheel back to the
+    // page. Pan and wheel-zoom are one tool because homing in on a region
+    // means alternating between them constantly.
+    const goHome = () => {
         plot.home();
         applyingLocalView = true;
         try {
@@ -432,28 +415,62 @@ async function render({ model, el }) {
             applyingLocalView = false;
         }
         requestDraw();
-    });
-    toolbar.appendChild(homeButton);
+    };
 
-    const separator = document.createElement("div");
-    separator.className = "rustyplot-toolbar-separator";
-    toolbar.appendChild(separator);
+    const setMode = (mode) => {
+        plot.set_mode(mode);
+        for (const b of toolbar.querySelectorAll("[data-mode]")) {
+            b.classList.toggle("active", b.dataset.mode === mode);
+        }
+        requestDraw();
+    };
 
-    for (const tool of TOOLS) {
-        const button = document.createElement("button");
-        button.className = "rustyplot-tool";
-        button.type = "button";
-        button.title = tool.title;
-        button.innerHTML = tool.icon;
-        button.addEventListener("click", () => {
-            activeMode = activeMode === tool.mode ? "" : tool.mode;
-            plot.set_mode(activeMode);
-            for (const b of toolButtons) b.el.classList.toggle("active", b.mode === activeMode);
-            requestDraw();
-        });
-        toolbar.appendChild(button);
-        toolButtons.push({ mode: tool.mode, el: button });
-    }
+    const iconHtml = (icon) => TOOLBAR_ICONS[icon] ?? icon;
+
+    const buildToolbar = () => {
+        const state = model.get("_toolbar");
+        toolbar.replaceChildren();
+        toolbar.hidden = !state.visible;
+        for (const side of ["left", "right", "top", "bottom"]) {
+            body.classList.toggle(`rustyplot-${side}`, side === state.position);
+        }
+        let previousWasTool = null;
+        for (const item of state.items) {
+            const isTool = item.name === "pan_zoom" || item.name === "box_zoom";
+            if (previousWasTool !== null && previousWasTool !== isTool) {
+                const separator = document.createElement("div");
+                separator.className = "rustyplot-toolbar-separator";
+                toolbar.appendChild(separator);
+            }
+            previousWasTool = isTool;
+            const button = document.createElement("button");
+            button.className = "rustyplot-tool";
+            button.type = "button";
+            button.title = item.title;
+            button.innerHTML = iconHtml(item.icon);
+            if (isTool) {
+                button.dataset.mode = item.name;
+                button.addEventListener("click", () => {
+                    const mode = model.get("_toolbar").mode === item.name ? "" : item.name;
+                    model.set("_toolbar", { ...model.get("_toolbar"), mode });
+                    model.save_changes();
+                });
+            } else if (item.name === "home") {
+                button.addEventListener("click", goHome);
+            } else {
+                button.addEventListener("click", () => model.send({ type: "toolbar", name: item.name }));
+            }
+            toolbar.appendChild(button);
+        }
+        setMode(state.mode);
+    };
+    buildToolbar();
+    const onToolbarChange = () => buildToolbar();
+    model.on("change:_toolbar", onToolbarChange);
+    const onMessage = (msg) => {
+        if (msg && msg.type === "home") goHome();
+    };
+    model.on("msg:custom", onMessage);
 
     const onPointerDown = (event) => {
         canvas.setPointerCapture(event.pointerId);
@@ -586,6 +603,8 @@ async function render({ model, el }) {
         model.off("change:view", onViewChange);
         model.off("change:width", onSizeChange);
         model.off("change:height", onSizeChange);
+        model.off("change:_toolbar", onToolbarChange);
+        model.off("msg:custom", onMessage);
         plot.free();
     };
 }

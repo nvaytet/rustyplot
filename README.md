@@ -93,6 +93,24 @@ s = ax.step(edges, counts)          # one more x than y: bin edges, no `where`
 s.y = new_counts                    # redraws; the handle keeps your x and y
 ```
 
+## Toolbar
+
+`fig.toolbar` controls the buttons beside the plot:
+
+```python
+fig.toolbar.position = "top"        # "left" (default), "right", "top", "bottom"
+fig.toolbar.visible = False         # hide it; the tools keep working
+fig.toolbar.mode = "box_zoom"       # "pan_zoom", "box_zoom" or None
+fig.toolbar.home()                  # what the home button does
+fig.toolbar.add_button("save", "<svg ...>", lambda: print("saved"), title="Save")
+fig.toolbar.remove("box_zoom")      # built-in or custom; reset() restores
+```
+
+`mode` follows the buttons as they are clicked, so you can drive the plot from
+your own ipywidgets and read back the tool the user picked. The figure is
+itself a widget, so it also goes in any `VBox`/`HBox` next to other widgets.
+`home()` acts in the browser and needs the figure on screen.
+
 ## Error bars
 
 Error bars belong to the line, so they update with it:

@@ -19,6 +19,7 @@ import anywidget
 import traitlets
 
 from ._axes import Axes
+from ._toolbar import Toolbar, default_toolbar
 
 _STATIC = pathlib.Path(__file__).parent / "static"
 _WASM_JS = _STATIC / "rustyplot_wasm.js"
@@ -88,6 +89,10 @@ class Figure(anywidget.AnyWidget):
     #: matters, split buffers into per-artist traits behind `_put_artist`.
     _artists = traitlets.List(trait=traitlets.Dict()).tag(sync=True)
 
+    #: State behind `fig.toolbar`; see `_toolbar.py`. The frontend writes the
+    #: active `mode` back as the tool buttons are clicked.
+    _toolbar = traitlets.Dict().tag(sync=True)
+
     def __init__(self, nrows: int = 1, ncols: int = 1, **kwargs):
         if nrows < 1 or ncols < 1:
             raise ValueError(
@@ -104,14 +109,21 @@ class Figure(anywidget.AnyWidget):
             view=[[0.0, 1.0, 0.0, 1.0] for _ in range(n)],
             _view_explicit=[False] * n,
             _artists=[],
+            _toolbar=default_toolbar(),
             **kwargs,
         )
         self._next_artist_id = 0
         self._next_rev = 0
         self._wasm_js, self._wasm_binary = _load_wasm()
         self._axes = tuple(Axes(self, i) for i in range(n))
+        self._toolbar_api = Toolbar(self)
         self._click_callbacks: list[Callable[[dict], None]] = []
         self.on_msg(self._handle_frontend_msg)
+
+    @property
+    def toolbar(self) -> Toolbar:
+        """The toolbar's buttons, position and active tool; see [`Toolbar`][rustyplot.Toolbar]."""
+        return self._toolbar_api
 
     @property
     def axes(self):
@@ -205,6 +217,9 @@ class Figure(anywidget.AnyWidget):
         return callback
 
     def _handle_frontend_msg(self, _widget, content, _buffers) -> None:
+        if isinstance(content, dict) and content.get("type") == "toolbar":
+            self._toolbar_api._clicked(content.get("name"))
+            return
         if not isinstance(content, dict) or content.get("type") != "click":
             return
         event = {k: v for k, v in content.items() if k != "type"}

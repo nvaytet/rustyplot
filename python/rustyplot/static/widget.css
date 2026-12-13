@@ -9,6 +9,20 @@
     gap: 6px;
 }
 
+.rustyplot-body.rustyplot-right {
+    flex-direction: row-reverse;
+}
+
+.rustyplot-body.rustyplot-top {
+    flex-direction: column;
+    align-items: flex-start;
+}
+
+.rustyplot-body.rustyplot-bottom {
+    flex-direction: column-reverse;
+    align-items: flex-start;
+}
+
 .rustyplot-toolbar {
     display: flex;
     flex-direction: column;
@@ -16,10 +30,26 @@
     flex-shrink: 0;
 }
 
+.rustyplot-toolbar[hidden] {
+    display: none;
+}
+
+.rustyplot-top .rustyplot-toolbar,
+.rustyplot-bottom .rustyplot-toolbar {
+    flex-direction: row;
+}
+
 .rustyplot-toolbar-separator {
     height: 1px;
     margin: 3px 2px;
     background: var(--jp-border-color2, #ddd);
+}
+
+.rustyplot-top .rustyplot-toolbar-separator,
+.rustyplot-bottom .rustyplot-toolbar-separator {
+    width: 1px;
+    height: auto;
+    margin: 2px 3px;
 }
 
 .rustyplot-tool {

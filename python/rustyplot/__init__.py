@@ -11,6 +11,7 @@ from importlib import metadata as _metadata
 
 from ._artist import ColorbarArtist, HeatmapArtist, ImageArtist, LineArtist, ScatterArtist, StepArtist
 from ._axes import Axes
+from ._toolbar import Toolbar
 from ._figure import Figure, plot, scatter, subplots
 
 try:
@@ -28,6 +29,7 @@ __all__ = [
     "ImageArtist",
     "LineArtist",
     "StepArtist",
+    "Toolbar",
     "ScatterArtist",
     "plot",
     "scatter",
