@@ -89,9 +89,11 @@ class Figure(anywidget.AnyWidget):
     #: matters, split buffers into per-artist traits behind `_put_artist`.
     _artists = traitlets.List(trait=traitlets.Dict()).tag(sync=True)
 
-    #: State behind `fig.toolbar`; see `_toolbar.py`. The frontend writes the
-    #: active `mode` back as the tool buttons are clicked.
+    #: State behind `fig.toolbar`; see `_toolbar.py`. `_toolbar` (layout and
+    #: buttons) is written only by Python; `_toolbar_mode` is also written by
+    #: the frontend as the tool buttons are clicked.
     _toolbar = traitlets.Dict().tag(sync=True)
+    _toolbar_mode = traitlets.Unicode("").tag(sync=True)
 
     def __init__(self, nrows: int = 1, ncols: int = 1, **kwargs):
         if nrows < 1 or ncols < 1:
@@ -218,7 +220,7 @@ class Figure(anywidget.AnyWidget):
 
     def _handle_frontend_msg(self, _widget, content, _buffers) -> None:
         if isinstance(content, dict) and content.get("type") == "toolbar":
-            self._toolbar_api._clicked(content.get("name"))
+            self._toolbar_api._clicked(content.get("id"))
             return
         if not isinstance(content, dict) or content.get("type") != "click":
             return

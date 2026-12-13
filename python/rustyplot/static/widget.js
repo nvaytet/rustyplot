@@ -417,26 +417,46 @@ async function render({ model, el }) {
         requestDraw();
     };
 
-    const setMode = (mode) => {
-        plot.set_mode(mode);
+    // The mode is applied to wasm only when it really changes: `set_mode`
+    // cancels any drag in progress.
+    let appliedMode = null;
+    const applyMode = () => {
+        const mode = model.get("_toolbar_mode");
         for (const b of toolbar.querySelectorAll("[data-mode]")) {
             b.classList.toggle("active", b.dataset.mode === mode);
         }
-        requestDraw();
+        if (mode !== appliedMode) {
+            appliedMode = mode;
+            plot.set_mode(mode);
+            requestDraw();
+        }
     };
 
-    const iconHtml = (icon) => TOOLBAR_ICONS[icon] ?? icon;
-
-    const buildToolbar = () => {
-        const state = model.get("_toolbar");
-        toolbar.replaceChildren();
-        toolbar.hidden = !state.visible;
-        for (const side of ["left", "right", "top", "bottom"]) {
-            body.classList.toggle(`rustyplot-${side}`, side === state.position);
+    // Python has already refused anything but a plain <svg>; this strips the
+    // same things again and never goes through innerHTML for custom icons.
+    const customIcon = (markup) => {
+        // Parsed as XML, an <svg> without a namespace would not draw.
+        const xml = /xmlns\s*=/.test(markup) ? markup : markup.replace("<svg", '<svg xmlns="http://www.w3.org/2000/svg"');
+        const root = new DOMParser().parseFromString(xml, "image/svg+xml").documentElement;
+        if (!root || root.localName !== "svg") return document.createTextNode("?");
+        for (const node of [root, ...root.querySelectorAll("*")]) {
+            if (["script", "foreignobject", "iframe", "use", "image"].includes(node.localName.toLowerCase())) {
+                node.remove();
+                continue;
+            }
+            for (const attr of Array.from(node.attributes)) {
+                const name = attr.localName.toLowerCase();
+                if (name.startsWith("on") || name === "href") node.removeAttribute(attr.name);
+            }
         }
+        return document.importNode(root, true);
+    };
+
+    const buildItems = () => {
+        toolbar.replaceChildren();
         let previousWasTool = null;
-        for (const item of state.items) {
-            const isTool = item.name === "pan_zoom" || item.name === "box_zoom";
+        for (const item of model.get("_toolbar").items) {
+            const isTool = item.kind === "tool";
             if (previousWasTool !== null && previousWasTool !== isTool) {
                 const separator = document.createElement("div");
                 separator.className = "rustyplot-toolbar-separator";
@@ -447,26 +467,41 @@ async function render({ model, el }) {
             button.className = "rustyplot-tool";
             button.type = "button";
             button.title = item.title;
-            button.innerHTML = iconHtml(item.icon);
+            if (item.kind === "custom") button.appendChild(customIcon(item.icon));
+            else button.innerHTML = TOOLBAR_ICONS[item.icon];
             if (isTool) {
                 button.dataset.mode = item.name;
                 button.addEventListener("click", () => {
-                    const mode = model.get("_toolbar").mode === item.name ? "" : item.name;
-                    model.set("_toolbar", { ...model.get("_toolbar"), mode });
+                    model.set("_toolbar_mode", model.get("_toolbar_mode") === item.name ? "" : item.name);
                     model.save_changes();
                 });
-            } else if (item.name === "home") {
+            } else if (item.kind === "home") {
                 button.addEventListener("click", goHome);
             } else {
-                button.addEventListener("click", () => model.send({ type: "toolbar", name: item.name }));
+                button.addEventListener("click", () => model.send({ type: "toolbar", id: item.id }));
             }
             toolbar.appendChild(button);
         }
-        setMode(state.mode);
+        applyMode();
     };
-    buildToolbar();
-    const onToolbarChange = () => buildToolbar();
-    model.on("change:_toolbar", onToolbarChange);
+
+    let builtItems = null;
+    const applyToolbar = () => {
+        const state = model.get("_toolbar");
+        toolbar.hidden = !state.visible;
+        for (const side of ["left", "right", "top", "bottom"]) {
+            body.classList.toggle(`rustyplot-${side}`, side === state.position);
+        }
+        // Rebuilding replaces the buttons, so only do it when they changed.
+        const items = JSON.stringify(state.items);
+        if (items !== builtItems) {
+            builtItems = items;
+            buildItems();
+        }
+    };
+    applyToolbar();
+    model.on("change:_toolbar", applyToolbar);
+    model.on("change:_toolbar_mode", applyMode);
     const onMessage = (msg) => {
         if (msg && msg.type === "home") goHome();
     };
@@ -603,7 +638,8 @@ async function render({ model, el }) {
         model.off("change:view", onViewChange);
         model.off("change:width", onSizeChange);
         model.off("change:height", onSizeChange);
-        model.off("change:_toolbar", onToolbarChange);
+        model.off("change:_toolbar", applyToolbar);
+        model.off("change:_toolbar_mode", applyMode);
         model.off("msg:custom", onMessage);
         plot.free();
     };
