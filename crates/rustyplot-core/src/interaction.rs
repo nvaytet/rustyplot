@@ -412,6 +412,19 @@ impl Interaction {
         (false, Some(e))
     }
 
+    /// Forget the button gesture being tracked, without touching a tool's
+    /// drag; for when nobody listens to button events any more.
+    pub fn clear_gesture(&mut self) {
+        self.gesture = None;
+        self.previous_press = None;
+    }
+
+    /// Forget which axes the pointer was over, so a new subscription starts
+    /// from a clean slate instead of a stale enter/leave.
+    pub fn clear_hover(&mut self) {
+        self.hover = None;
+    }
+
     /// The pointer left the canvas altogether.
     pub fn leave_canvas(&mut self, px: f32, py: f32, modifiers: Modifiers, scene: &Scene) -> Option<PointerEvent> {
         let old = self.hover.take()?;
@@ -1079,5 +1092,21 @@ mod tests {
         let mut s = scene();
         let (claimed, e) = interaction().scroll(50.0, 50.0, (0.0, 1.0), Modifiers::default(), false, &mut s);
         assert!(!claimed && e.is_none());
+    }
+
+    #[test]
+    fn clearing_state_forgets_gestures_and_hover_but_not_a_tool_drag() {
+        let mut i = interaction();
+        let mut s = scene();
+        i.hover(50.0, 50.0, Modifiers::default(), &s);
+        i.press(input(50.0, 50.0, Button::Right, 0.0), &s);
+        i.clear_gesture();
+        i.clear_hover();
+        assert!(i.release(input(50.0, 50.0, Button::Right, 1.0), &mut s).is_empty());
+        assert_eq!(i.hover(50.0, 50.0, Modifiers::default(), &s)[0].kind, EventKind::Enter);
+        i.set_mode(Some(InteractionMode::PanZoom));
+        i.press(input(50.0, 50.0, Button::Left, 2.0), &s);
+        i.clear_gesture();
+        assert!(i.is_dragging());
     }
 }

@@ -30,6 +30,10 @@ fn pointer_input(px: f32, py: f32, button: u8, modifiers: u8, time_ms: f64) -> O
     Some(PointerInput { px, py, button, modifiers: Modifiers(modifiers), time_ms })
 }
 
+/// Most events held for `next_event` before the oldest are dropped.
+const MAX_QUEUED_EVENTS: usize = 4096;
+/// Subscription bits of press, release and click.
+const BUTTON_MASK: u8 = 0b111;
 /// Subscription bits of move, enter and leave.
 const HOVER_MASK: u8 = 0b111000;
 
@@ -129,6 +133,11 @@ impl Plot {
 impl Plot {
     fn queue(&mut self, e: &PointerEvent) {
         if self.subscribed & (1 << kind_code(e.kind)) != 0 {
+            // A consumer that stops draining loses the oldest events rather
+            // than growing the queue without bound.
+            if self.events.len() >= MAX_QUEUED_EVENTS {
+                self.events.pop_front();
+            }
             self.events.push_back(encode_event(e));
         }
     }
@@ -659,7 +668,7 @@ impl Plot {
         };
         // With nobody listening only a tool's left button needs the core.
         let tool_press = input.button == Button::Left && self.interaction.mode().is_some();
-        if self.subscribed == 0 && !tool_press {
+        if self.subscribed & BUTTON_MASK == 0 && !tool_press {
             return;
         }
         if let Some(e) = self.interaction.press(input, &self.scene) {
@@ -674,6 +683,9 @@ impl Plot {
             return false;
         };
         let was_dragging = self.interaction.is_dragging();
+        if self.subscribed & BUTTON_MASK == 0 && !was_dragging {
+            return false;
+        }
         for e in self.interaction.release(input, &mut self.scene) {
             self.queue(&e);
         }
@@ -703,6 +715,12 @@ impl Plot {
     /// release 1, click 2, move 3, enter 4, leave 5, scroll 6).
     pub fn set_subscriptions(&mut self, mask: u8) {
         self.subscribed = mask;
+        if mask & BUTTON_MASK == 0 {
+            self.interaction.clear_gesture();
+        }
+        if mask & HOVER_MASK == 0 {
+            self.interaction.clear_hover();
+        }
         if mask == 0 {
             self.events.clear();
         }

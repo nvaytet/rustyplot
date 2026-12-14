@@ -438,6 +438,7 @@ async function render({ model, el }) {
         }
         if (mode !== appliedMode) {
             appliedMode = mode;
+            dropPendingHover();
             plot.set_mode(mode);
             requestDraw();
         }
@@ -540,10 +541,15 @@ async function render({ model, el }) {
     let hoverWanted = false;
     let pendingHover = null;
     let hoverFrame = 0;
+    const dropPendingHover = () => {
+        cancelAnimationFrame(hoverFrame);
+        hoverFrame = 0;
+        pendingHover = null;
+    };
     const updateHoverWanted = () => {
         const wanted = model.get("_events");
         hoverWanted = ["move", "enter", "leave"].some((n) => wanted.includes(n));
-        if (!hoverWanted) pendingHover = null;
+        if (!hoverWanted) dropPendingHover();
     };
     updateHoverWanted();
     model.on("change:_events", updateHoverWanted);
@@ -643,6 +649,7 @@ async function render({ model, el }) {
     // gesture) must not commit anything: no box-zoom, no click. `Plot.cancel`
     // discards the in-progress drag outright.
     const onPointerCancel = (event) => {
+        dropPendingHover();
         plot.cancel();
         if (canvas.hasPointerCapture(event.pointerId)) {
             canvas.releasePointerCapture(event.pointerId);
@@ -653,9 +660,12 @@ async function render({ model, el }) {
     const onWheel = (event) => {
         const [px, py] = toPixels(event);
         // deltaMode 1 is lines, 2 is pages; normalise both to pixels.
-        const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 100 : 1;
+        const lines = event.deltaMode === 1;
+        const pages = event.deltaMode === 2;
+        const scaleX = lines ? 16 : pages ? canvas.clientWidth : 1;
+        const scaleY = lines ? 16 : pages ? canvas.clientHeight : 1;
         flushHover();
-        const zoomed = plot.scroll(px, py, event.deltaX * scale, event.deltaY * scale, modifierBits(event));
+        const zoomed = plot.scroll(px, py, event.deltaX * scaleX, event.deltaY * scaleY, modifierBits(event));
         drainEvents();
         // Only claim the wheel event (blocking the page/notebook from
         // scrolling under the cursor) when it did something: the pan/zoom
