@@ -519,7 +519,7 @@ async function render({ model, el }) {
     model.on("msg:custom", onMessage);
 
     const BUTTON_NAMES = ["left", "middle", "right"];
-    const EVENT_KINDS = ["press", "release", "click"];
+    const EVENT_KINDS = ["press", "release", "click", "move", "enter", "leave"];
     const MODIFIER_BITS = [
         [1, "shift"],
         [2, "ctrl"],
@@ -535,8 +535,38 @@ async function render({ model, el }) {
         const wanted = model.get("_events");
         plot.set_subscriptions(EVENT_KINDS.reduce((m, n, i) => m | (wanted.includes(n) ? 1 << i : 0), 0));
     };
+    // Pointer moves are only forwarded to the wasm module when some hover
+    // event is wanted; otherwise `pointermove` costs one boolean test here.
+    let hoverWanted = false;
+    let pendingHover = null;
+    let hoverFrame = 0;
+    const updateHoverWanted = () => {
+        const wanted = model.get("_events");
+        hoverWanted = ["move", "enter", "leave"].some((n) => wanted.includes(n));
+        if (!hoverWanted) pendingHover = null;
+    };
+    updateHoverWanted();
+    model.on("change:_events", updateHoverWanted);
     applySubscriptions();
     model.on("change:_events", applySubscriptions);
+
+    // Hover is evaluated at most once per animation frame, at the latest
+    // pointer position, so a fast mouse never floods the kernel. It is
+    // flushed ahead of any press or release so events stay in order.
+    const flushHover = () => {
+        cancelAnimationFrame(hoverFrame);
+        hoverFrame = 0;
+        if (!pendingHover) return;
+        const [px, py, mods] = pendingHover;
+        pendingHover = null;
+        plot.hover(px, py, mods);
+        drainEvents();
+    };
+    const queueHover = (event) => {
+        const [px, py] = toPixels(event);
+        pendingHover = [px, py, modifierBits(event)];
+        if (!hoverFrame) hoverFrame = requestAnimationFrame(flushHover);
+    };
 
     const drainEvents = () => {
         for (let e = plot.next_event(); e !== undefined; e = plot.next_event()) {
@@ -555,7 +585,7 @@ async function render({ model, el }) {
                 // CSS pixels, as the canvas is laid out; wasm works in device pixels.
                 px: e[4] / dpr(),
                 py: e[5] / dpr(),
-                button: BUTTON_NAMES[e[6]],
+                button: e[6] < 0 ? null : BUTTON_NAMES[e[6]],
                 modifiers: MODIFIER_BITS.filter(([bit]) => e[7] & bit).map(([, n]) => n),
                 clicks: e[8],
                 hits,
@@ -564,6 +594,7 @@ async function render({ model, el }) {
     };
 
     const onPointerDown = (event) => {
+        flushHover();
         canvas.setPointerCapture(event.pointerId);
         plot.press(...toPixels(event), event.button, modifierBits(event), event.timeStamp);
         drainEvents();
@@ -571,9 +602,18 @@ async function render({ model, el }) {
 
     const onPointerMove = (event) => {
         if (plot.pointer_move(...toPixels(event))) requestDraw();
+        if (hoverWanted) queueHover(event);
+    };
+
+    const onPointerLeave = (event) => {
+        if (!hoverWanted) return;
+        flushHover();
+        plot.pointer_leave(...toPixels(event), modifierBits(event));
+        drainEvents();
     };
 
     const onPointerUp = (event) => {
+        flushHover();
         const [px, py] = toPixels(event);
         const viewChanged = plot.release(px, py, event.button, modifierBits(event), event.timeStamp);
         if (canvas.hasPointerCapture(event.pointerId)) {
@@ -627,6 +667,7 @@ async function render({ model, el }) {
     canvas.addEventListener("pointermove", onPointerMove);
     canvas.addEventListener("pointerup", onPointerUp);
     canvas.addEventListener("pointercancel", onPointerCancel);
+    canvas.addEventListener("pointerleave", onPointerLeave);
     canvas.addEventListener("contextmenu", onContextMenu);
     canvas.addEventListener("wheel", onWheel, { passive: false });
 
@@ -679,6 +720,8 @@ async function render({ model, el }) {
         canvas.removeEventListener("pointermove", onPointerMove);
         canvas.removeEventListener("pointerup", onPointerUp);
         canvas.removeEventListener("pointercancel", onPointerCancel);
+        canvas.removeEventListener("pointerleave", onPointerLeave);
+        cancelAnimationFrame(hoverFrame);
         canvas.removeEventListener("contextmenu", onContextMenu);
         canvas.removeEventListener("wheel", onWheel);
         model.off("change:_artists", onArtistsChange);

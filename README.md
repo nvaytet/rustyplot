@@ -226,7 +226,7 @@ with fig.hold():
 def report(event):
     print(event.name, event.button, event.axes, event.x, event.y, event.hits)
 
-cid = fig.connect("press", report)   # "press", "release" or "click"
+cid = fig.connect("press", report)   # "press", "release", "click", "move", "enter", "leave"
 fig.disconnect(cid)
 ```
 
@@ -246,8 +246,13 @@ pts = ax.scatter(x, y, picker=True)
 fig.connect("click", lambda e: e.hits and print(e.hits[0].index))
 ```
 
+`move` is delivered at most once per animation frame, at the latest position; `enter` and
+`leave` fire as the pointer crosses between axes (and out of the figure). They carry no
+button, `clicks` is 0 and `hits` is empty. Nothing is sent to Python, and the browser does
+no extra work, for events nobody connected.
+
 **Toolbar tools.** The pan and zoom-box tools use the left button, so while one is active
-left presses, releases and clicks are not reported. The middle and right buttons still
+left presses, releases and clicks, and moves during its drag, are not reported. The middle and right buttons still
 are, which lets you add or delete markers while navigating. The browser's context menu is
 suppressed over the plot while a `press`, `release` or `click` callback is connected.
 

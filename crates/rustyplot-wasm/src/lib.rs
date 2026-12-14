@@ -30,23 +30,34 @@ fn pointer_input(px: f32, py: f32, button: u8, modifiers: u8, time_ms: f64) -> O
     Some(PointerInput { px, py, button, modifiers: Modifiers(modifiers), time_ms })
 }
 
+/// Subscription bits of move, enter and leave.
+const HOVER_MASK: u8 = 0b111000;
+
+fn kind_code(kind: EventKind) -> u8 {
+    match kind {
+        EventKind::Press => 0,
+        EventKind::Release => 1,
+        EventKind::Click => 2,
+        EventKind::Move => 3,
+        EventKind::Enter => 4,
+        EventKind::Leave => 5,
+    }
+}
+
 fn encode_event(e: &PointerEvent) -> Vec<f64> {
     let (x, y) = e.data.map_or((f64::NAN, f64::NAN), |(x, y)| (x as f64, y as f64));
     let mut v = vec![
-        match e.kind {
-            EventKind::Press => 0.0,
-            EventKind::Release => 1.0,
-            EventKind::Click => 2.0,
-        },
+        kind_code(e.kind) as f64,
         e.axes.map_or(-1.0, |a| a as f64),
         x,
         y,
         e.px as f64,
         e.py as f64,
         match e.button {
-            Button::Left => 0.0,
-            Button::Middle => 1.0,
-            Button::Right => 2.0,
+            Some(Button::Left) => 0.0,
+            Some(Button::Middle) => 1.0,
+            Some(Button::Right) => 2.0,
+            None => -1.0,
         },
         e.modifiers.0 as f64,
         e.clicks as f64,
@@ -64,7 +75,7 @@ pub struct Plot {
     scene: Scene,
     interaction: Interaction,
     events: VecDeque<Vec<f64>>,
-    /// Bit per `EventKind` (press 1, release 2, click 4) someone listens to.
+    /// Bit per event kind code (press 0 ... leave 5) someone listens to.
     subscribed: u8,
     revision: u64,
 }
@@ -114,12 +125,7 @@ impl Plot {
 #[wasm_bindgen]
 impl Plot {
     fn queue(&mut self, e: &PointerEvent) {
-        let bit = match e.kind {
-            EventKind::Press => 1,
-            EventKind::Release => 2,
-            EventKind::Click => 4,
-        };
-        if self.subscribed & bit != 0 {
+        if self.subscribed & (1 << kind_code(e.kind)) != 0 {
             self.events.push_back(encode_event(e));
         }
     }
@@ -671,7 +677,27 @@ impl Plot {
         was_dragging
     }
 
-    /// Declare which events to queue: bitmask of press 1, release 2, click 4.
+    /// The pointer moved with no button handled by a tool. Reports move,
+    /// enter and leave; cheap to call, but frontends should skip it when
+    /// none of those are subscribed (`set_subscriptions`) and throttle it.
+    pub fn hover(&mut self, px: f32, py: f32, modifiers: u8) {
+        if self.subscribed & HOVER_MASK == 0 {
+            return;
+        }
+        for e in self.interaction.hover(px, py, Modifiers(modifiers), &self.scene) {
+            self.queue(&e);
+        }
+    }
+
+    /// The pointer left the canvas.
+    pub fn pointer_leave(&mut self, px: f32, py: f32, modifiers: u8) {
+        if let Some(e) = self.interaction.leave_canvas(px, py, Modifiers(modifiers), &self.scene) {
+            self.queue(&e);
+        }
+    }
+
+    /// Declare which events to queue: bit `n` for kind code `n` (press 0,
+    /// release 1, click 2, move 3, enter 4, leave 5).
     pub fn set_subscriptions(&mut self, mask: u8) {
         self.subscribed = mask;
         if mask == 0 {

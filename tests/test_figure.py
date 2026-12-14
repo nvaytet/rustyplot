@@ -346,6 +346,16 @@ def test_connect_rejects_unknown_events(data):
         fig.connect("hover", print)
 
 
+def test_hover_events_are_connectable_and_carry_no_button(data):
+    fig, ax = rp.subplots()
+    seen = []
+    for name in ("move", "enter", "leave"):
+        fig.connect(name, seen.append)
+    assert list(fig._events) == ["enter", "leave", "move"]
+    fig._handle_frontend_msg(fig, mouse("enter", button=None, clicks=0), [])
+    assert seen[0].name == "enter" and seen[0].button is None and seen[0].clicks == 0
+
+
 def test_hits_resolve_to_handles_and_stale_ones_are_dropped(data):
     fig, ax = rp.subplots()
     pts = ax.scatter(*data, picker=True)

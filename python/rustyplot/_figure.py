@@ -226,14 +226,16 @@ class Figure(anywidget.AnyWidget):
     def connect(self, name: str, callback: Callable[[MouseEvent], None]) -> int:
         """Call `callback(event)` for each mouse event `name`; returns an id for `disconnect`.
 
-        Names: ``"press"`` and ``"release"`` (any button), and ``"click"``, a
-        release that stayed where it was pressed. The event is a
+        Names: ``"press"`` and ``"release"`` (any button), ``"click"``, a
+        release that stayed where it was pressed, ``"move"`` (at most once per
+        animation frame), and ``"enter"`` and ``"leave"`` for the pointer
+        crossing into or out of an axes. The event is a
         [`MouseEvent`][rustyplot.MouseEvent].
 
         The left button belongs to the active toolbar tool (pan or zoom
         box): while one is on, left presses, releases and clicks are not
-        reported, but the middle and right buttons still are, so you can
-        edit a plot while navigating it.
+        reported, nor are moves during its drag, but the middle and right
+        buttons still are, so you can edit a plot while navigating it.
 
         >>> def report(event):
         ...     print(event.button, event.x, event.y, event.hits)

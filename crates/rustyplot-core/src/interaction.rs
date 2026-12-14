@@ -50,6 +50,13 @@ pub enum EventKind {
     Release,
     /// A release that follows its press without moving beyond the click slop.
     Click,
+    /// The pointer moved. Carries no button, click count or hits.
+    Move,
+    /// The pointer entered an axes.
+    Enter,
+    /// The pointer left an axes; `axes` names the one it left, and the data
+    /// coordinates are where the pointer is now, in that axes' view.
+    Leave,
 }
 
 /// One pickable point under the pointer.
@@ -71,9 +78,10 @@ pub struct PointerEvent {
     pub data: Option<(f32, f32)>,
     pub px: f32,
     pub py: f32,
-    pub button: Button,
+    /// `None` for move, enter and leave.
+    pub button: Option<Button>,
     pub modifiers: Modifiers,
-    /// 1 for a lone press, 2 for the second of a quick pair, and so on.
+    /// 0 for move, enter and leave; otherwise 1 for a lone press, 2 for the second of a quick pair, and so on.
     pub clicks: u32,
     /// Pickable artists under the pointer, topmost first.
     pub hits: Vec<EventHit>,
@@ -137,6 +145,8 @@ pub struct Interaction {
     drag: Option<DragState>,
     gesture: Option<Gesture>,
     previous_press: Option<PreviousPress>,
+    /// The axes the pointer was last reported over, for enter and leave.
+    hover: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -166,6 +176,7 @@ impl Default for Interaction {
             drag: None,
             gesture: None,
             previous_press: None,
+            hover: None,
         }
     }
 }
@@ -322,21 +333,59 @@ impl Interaction {
 
     fn event(&self, kind: EventKind, input: PointerInput, clicks: u32, scene: &Scene) -> PointerEvent {
         let axes = scene.axes_at(input.px, input.py);
+        let hits = axes.map_or_else(Vec::new, |a| self.hits(a, input.px, input.py, scene));
+        Self::build(kind, axes, input.px, input.py, Some(input.button), input.modifiers, clicks, hits, scene)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        kind: EventKind,
+        axes: Option<usize>,
+        px: f32,
+        py: f32,
+        button: Option<Button>,
+        modifiers: Modifiers,
+        clicks: u32,
+        hits: Vec<EventHit>,
+        scene: &Scene,
+    ) -> PointerEvent {
         let data = axes.map(|a| {
             let ax = &scene.axes[a];
-            ax.view.screen_to_data(input.px - ax.rect.x, input.py - ax.rect.y, ax.rect.viewport())
+            ax.view.screen_to_data(px - ax.rect.x, py - ax.rect.y, ax.rect.viewport())
         });
-        PointerEvent {
-            kind,
-            axes,
-            data,
-            px: input.px,
-            py: input.py,
-            button: input.button,
-            modifiers: input.modifiers,
-            clicks,
-            hits: axes.map_or_else(Vec::new, |a| self.hits(a, input.px, input.py, scene)),
+        PointerEvent { kind, axes, data, px, py, button, modifiers, clicks, hits }
+    }
+
+    /// The pointer is at `(px, py)` with no tool dragging: reports leaving
+    /// the axes it was over, entering the one it is over now, and the move.
+    /// Nothing is reported during a tool's drag, which owns the pointer; the
+    /// first move after it catches up on any axes crossed meanwhile.
+    pub fn hover(&mut self, px: f32, py: f32, modifiers: Modifiers, scene: &Scene) -> Vec<PointerEvent> {
+        if self.drag.is_some() {
+            return Vec::new();
         }
+        let now = scene.axes_at(px, py);
+        let mut events = Vec::new();
+        let mut push = |kind, axes| {
+            events.push(Self::build(kind, axes, px, py, None, modifiers, 0, Vec::new(), scene));
+        };
+        if self.hover != now {
+            if let Some(old) = self.hover {
+                push(EventKind::Leave, Some(old));
+            }
+            if now.is_some() {
+                push(EventKind::Enter, now);
+            }
+        }
+        push(EventKind::Move, now);
+        self.hover = now;
+        events
+    }
+
+    /// The pointer left the canvas altogether.
+    pub fn leave_canvas(&mut self, px: f32, py: f32, modifiers: Modifiers, scene: &Scene) -> Option<PointerEvent> {
+        let old = self.hover.take()?;
+        Some(Self::build(EventKind::Leave, Some(old), px, py, None, modifiers, 0, Vec::new(), scene))
     }
 
     /// Every pickable artist with a point within its tolerance, topmost first.
@@ -770,7 +819,7 @@ mod tests {
         let mut s = scene();
         let press = i.press(input(50.0, 50.0, Button::Right, 0.0), &s).unwrap();
         assert_eq!(press.kind, EventKind::Press);
-        assert_eq!(press.button, Button::Right);
+        assert_eq!(press.button, Some(Button::Right));
         assert_eq!(press.axes, Some(0));
         assert_eq!(press.data, Some((1.0, 1.0)));
         assert!(press.hits.is_empty());
@@ -885,5 +934,83 @@ mod tests {
     fn no_pickers_means_no_hits_and_no_work() {
         let s = scene();
         assert!(interaction().hits(0, 50.0, 50.0, &s).is_empty());
+    }
+
+    fn two_axes() -> Scene {
+        let mut s = Scene::grid(1, 2);
+        s.axes[0].rect = Rect::new(0.0, 0.0, 100.0, 100.0);
+        s.axes[1].rect = Rect::new(100.0, 0.0, 100.0, 100.0);
+        s
+    }
+
+    fn kinds(e: &[PointerEvent]) -> Vec<(EventKind, Option<usize>)> {
+        e.iter().map(|e| (e.kind, e.axes)).collect()
+    }
+
+    #[test]
+    fn hover_reports_enter_move_and_leave_on_crossing_axes() {
+        let mut i = interaction();
+        let s = two_axes();
+        let m = Modifiers::default();
+        assert_eq!(
+            kinds(&i.hover(50.0, 50.0, m, &s)),
+            [(EventKind::Enter, Some(0)), (EventKind::Move, Some(0))]
+        );
+        assert_eq!(kinds(&i.hover(60.0, 50.0, m, &s)), [(EventKind::Move, Some(0))]);
+        assert_eq!(
+            kinds(&i.hover(150.0, 50.0, m, &s)),
+            [(EventKind::Leave, Some(0)), (EventKind::Enter, Some(1)), (EventKind::Move, Some(1))]
+        );
+        // Into the margin: leaves, and the move is axes-less.
+        assert_eq!(
+            kinds(&i.hover(150.0, 500.0, m, &s)),
+            [(EventKind::Leave, Some(1)), (EventKind::Move, None)]
+        );
+    }
+
+    #[test]
+    fn move_and_leave_carry_no_button_and_leave_extrapolates_data() {
+        let mut i = interaction();
+        let s = scene();
+        i.hover(50.0, 50.0, Modifiers::default(), &s);
+        let e = i.hover(150.0, 50.0, Modifiers::default(), &s);
+        assert!(e.iter().all(|e| e.button.is_none() && e.clicks == 0 && e.hits.is_empty()));
+        assert_eq!(e[0].kind, EventKind::Leave);
+        assert_eq!(e[0].data, Some((3.0, 1.0)));
+    }
+
+    #[test]
+    fn a_tool_drag_silences_hover_then_catches_up() {
+        let mut i = interaction();
+        i.set_mode(Some(InteractionMode::PanZoom));
+        let mut s = two_axes();
+        let m = Modifiers::default();
+        i.hover(50.0, 50.0, m, &s);
+        i.press(input(50.0, 50.0, Button::Left, 0.0), &s);
+        assert!(i.hover(150.0, 50.0, m, &s).is_empty());
+        i.release(input(150.0, 50.0, Button::Left, 5.0), &mut s);
+        assert_eq!(
+            kinds(&i.hover(151.0, 50.0, m, &s)),
+            [(EventKind::Leave, Some(0)), (EventKind::Enter, Some(1)), (EventKind::Move, Some(1))]
+        );
+    }
+
+    #[test]
+    fn hover_continues_while_a_middle_button_is_held_with_a_tool_active() {
+        let mut i = interaction();
+        i.set_mode(Some(InteractionMode::PanZoom));
+        let s = scene();
+        i.press(input(50.0, 50.0, Button::Middle, 0.0), &s);
+        assert!(!i.hover(60.0, 50.0, Modifiers::default(), &s).is_empty());
+    }
+
+    #[test]
+    fn leaving_the_canvas_leaves_the_axes_once() {
+        let mut i = interaction();
+        let s = scene();
+        i.hover(50.0, 50.0, Modifiers::default(), &s);
+        let e = i.leave_canvas(-5.0, 50.0, Modifiers::default(), &s).unwrap();
+        assert_eq!((e.kind, e.axes), (EventKind::Leave, Some(0)));
+        assert!(i.leave_canvas(-5.0, 50.0, Modifiers::default(), &s).is_none());
     }
 }
