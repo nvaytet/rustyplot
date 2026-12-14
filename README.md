@@ -237,6 +237,13 @@ its data coordinates `x`, `y`, the pixel position `px`, `py`, the `button` (`"le
 `clicks`. A double-click is a press with `clicks == 2`: every event fires at once, so
 single clicks never wait to see if a second follows.
 
+**Dragging.** `ax.scatter(x, y, draggable=True)` lets the left button move points. The
+point follows the pointer inside the plot, with no round trip to Python, so it stays
+under the cursor however busy the kernel is; `pts.xy` is updated when it is let go.
+`"drag_start"`, `"drag"` and `"drag_end"` events report it, each with one hit holding the
+point's index and new position. A press that does not move stays a plain click. Dragging
+uses the left button, so it is off while the pan or zoom tool is on.
+
 **Keys.** `"key_press"` and `"key_release"` fire while the plot has focus (click it first)
 and set `event.key` (`"d"`, `"Escape"`, ...). They carry the pointer's last position and
 its `hits`, so a key can act on the artist under the pointer. Move and enter events carry

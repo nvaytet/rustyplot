@@ -48,6 +48,9 @@ fn kind_code(kind: EventKind) -> u8 {
         EventKind::Scroll => 6,
         EventKind::KeyPress => 7,
         EventKind::KeyRelease => 8,
+        EventKind::DragStart => 9,
+        EventKind::Drag => 10,
+        EventKind::DragEnd => 11,
     }
 }
 
@@ -140,6 +143,12 @@ impl Plot {
         if self.subscribed & (1 << kind_code(e.kind)) != 0 {
             // A consumer that stops draining loses the oldest events rather
             // than growing the queue without bound.
+            // Only the latest position of a drag matters, so a slow consumer
+            // never builds a backlog of them.
+            let drag = kind_code(EventKind::Drag);
+            if kind_code(e.kind) == drag && self.events.back().is_some_and(|b| b[0] == drag as f64) {
+                self.events.pop_back();
+            }
             if self.events.len() >= MAX_QUEUED_EVENTS {
                 self.events.pop_front();
             }
@@ -673,7 +682,8 @@ impl Plot {
         };
         // With nobody listening only a tool's left button needs the core.
         let tool_press = input.button == Button::Left && self.interaction.mode().is_some();
-        if self.subscribed & BUTTON_MASK == 0 && !tool_press {
+        let grabbing = self.scene.axes.iter().any(|a| !a.draggables.is_empty());
+        if self.subscribed & BUTTON_MASK == 0 && !tool_press && !grabbing {
             return;
         }
         if let Some(e) = self.interaction.press(input, &self.scene) {
@@ -688,7 +698,7 @@ impl Plot {
             return false;
         };
         let was_dragging = self.interaction.is_dragging();
-        if self.subscribed & BUTTON_MASK == 0 && !was_dragging {
+        if self.subscribed & BUTTON_MASK == 0 && !was_dragging && !self.interaction.has_point_drag() {
             return false;
         }
         for e in self.interaction.release(input, &mut self.scene) {
@@ -730,7 +740,7 @@ impl Plot {
 
     /// Declare which events to queue: bit `n` for kind code `n` (press 0,
     /// release 1, click 2, move 3, enter 4, leave 5, scroll 6, key press 7,
-    /// key release 8).
+    /// key release 8, drag start 9, drag 10, drag end 11).
     pub fn set_subscriptions(&mut self, mask: u16) {
         self.subscribed = mask;
         if mask & BUTTON_MASK == 0 {
@@ -748,7 +758,7 @@ impl Plot {
     /// `[kind, axes, x, y, px, py, button, modifiers, clicks, n_hits,
     /// scroll_x, scroll_y, (artist, index, x, y) * n_hits, key...]` with kind
     /// 0 press, 1 release, 2 click, 3 move, 4 enter, 5 leave, 6 scroll, 7 key
-    /// press, 8 key release; a key is its UTF-16 code units;
+    /// press, 8 key release, 9 drag start, 10 drag, 11 drag end; a key is its UTF-16 code units;
     /// `axes` -1 and `x`/`y` NaN outside every axes.
     pub fn next_event(&mut self) -> Option<Box<[f64]>> {
         self.events.pop_front().map(Vec::into_boxed_slice)
@@ -763,10 +773,31 @@ impl Plot {
         Ok(())
     }
 
-    /// Returns `true` when the view (or the box-zoom marquee) changed and
-    /// the caller should redraw.
-    pub fn pointer_move(&mut self, px: f32, py: f32) -> bool {
-        self.interaction.pointer_move(px, py, &mut self.scene)
+    /// Returns `true` when the view, the box-zoom marquee or a dragged point
+    /// changed and the caller should redraw.
+    pub fn pointer_move(&mut self, px: f32, py: f32, modifiers: u8) -> bool {
+        let moved = self.interaction.pointer_move(px, py, &mut self.scene);
+        if !self.interaction.has_point_drag() {
+            return moved;
+        }
+        let events = self.interaction.drag_points(px, py, Modifiers(modifiers), &mut self.scene);
+        for e in &events {
+            self.queue(e);
+        }
+        if events.is_empty() {
+            return moved;
+        }
+        self.renderer.upload(&self.scene, self.revision);
+        true
+    }
+
+    /// Let the left button drag this artist's points (see `set_picker`, which
+    /// it also needs, to be found). The point moves here; callbacks only hear
+    /// of it through `drag_start`, `drag` and `drag_end` events.
+    pub fn set_draggable(&mut self, axes: usize, id: u32, enabled: bool) -> Result<(), JsError> {
+        let idx = axes_index(&self.scene, axes)?;
+        self.scene.axes[idx].set_draggable(ArtistId(id), enabled);
+        Ok(())
     }
 
     /// Returns `true` if the gesture was a click rather than a drag.
@@ -776,8 +807,10 @@ impl Plot {
 
     /// Aborts a drag in progress (e.g. on `pointercancel`) without applying
     /// a box-zoom or counting it as a click.
-    pub fn cancel(&mut self) {
-        self.interaction.cancel();
+    pub fn cancel(&mut self, px: f32, py: f32) {
+        if let Some(e) = self.interaction.cancel(px, py, &self.scene) {
+            self.queue(&e);
+        }
     }
 
     /// The wheel scrolled by `(dx, dy)` pixels. Returns `true` if the pan/zoom

@@ -114,6 +114,23 @@ impl Artist {
         Some((*xs.get(index)?, *ys.get(index)?))
     }
 
+    /// Move point `index` to `(x, y)`; `false` if there is no such point.
+    pub fn set_point(&mut self, index: usize, x: f32, y: f32) -> bool {
+        let (xs, ys) = match self {
+            Self::Scatter(s) => (&mut s.x, &mut s.y),
+            Self::Line(l) => (&mut l.x, &mut l.y),
+            Self::Image(_) | Self::Heatmap(_) => return false,
+        };
+        match (xs.get_mut(index), ys.get_mut(index)) {
+            (Some(px), Some(py)) => {
+                *px = x;
+                *py = y;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Checks internal consistency (equal array lengths and so on).
     pub fn validate(&self) -> Result<(), crate::scene::SeriesError> {
         match self {

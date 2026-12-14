@@ -166,6 +166,7 @@ async function render({ model, el }) {
     const applied = new Map();
 
     const pickable = new Set();
+    const draggables = new Set();
     const pushArtist = (spec) => {
         const b = spec.buffers;
         if (spec.kind === "scatter") {
@@ -286,11 +287,19 @@ async function render({ model, el }) {
         // Only touch the picker when it is, or just stopped being, set: the
         // renderer keeps it across in-place updates.
         if (spec.kind === "scatter" || spec.kind === "line") {
-            const picker = spec.props.picker;
+            // A draggable artist has to be found to be grabbed, so it is
+            // pickable whether or not the caller asked for `picker`.
+            const draggable = !!spec.props.draggable;
+            const picker = spec.props.picker || (draggable ? { radius: null } : null);
             if (picker || pickable.has(spec.id)) {
                 plot.set_picker(spec.axes, spec.id, !!picker, picker?.radius ?? undefined);
                 if (picker) pickable.add(spec.id);
                 else pickable.delete(spec.id);
+            }
+            if (draggable || draggables.has(spec.id)) {
+                plot.set_draggable(spec.axes, spec.id, draggable);
+                if (draggable) draggables.add(spec.id);
+                else draggables.delete(spec.id);
             }
         }
     };
@@ -526,7 +535,7 @@ async function render({ model, el }) {
     model.on("msg:custom", onMessage);
 
     const BUTTON_NAMES = ["left", "middle", "right"];
-    const EVENT_KINDS = ["press", "release", "click", "move", "enter", "leave", "scroll", "key_press", "key_release"];
+    const EVENT_KINDS = ["press", "release", "click", "move", "enter", "leave", "scroll", "key_press", "key_release", "drag_start", "drag", "drag_end"];
     const MODIFIER_BITS = [
         [1, "shift"],
         [2, "ctrl"],
@@ -555,11 +564,27 @@ async function render({ model, el }) {
     // The pointer's last position is only tracked for key events, which
     // report what is under it.
     let keysWanted = false;
+    // A dragged point moves in wasm; its events are forwarded at most once
+    // per animation frame, and only if someone listens to them as it moves.
+    let dragWanted = false;
+    let dragFrame = 0;
+    const scheduleDrain = () => {
+        if (dragFrame) return;
+        dragFrame = requestAnimationFrame(() => {
+            dragFrame = 0;
+            drainEvents();
+        });
+    };
     const pointer = { px: 0, py: 0, inside: false };
     const updateHoverWanted = () => {
         const wanted = model.get("_events");
         hoverWanted = ["move", "enter", "leave"].some((n) => wanted.includes(n));
         keysWanted = ["key_press", "key_release"].some((n) => wanted.includes(n));
+        dragWanted = ["drag_start", "drag"].some((n) => wanted.includes(n));
+        if (!dragWanted) {
+            cancelAnimationFrame(dragFrame);
+            dragFrame = 0;
+        }
         if (!hoverWanted) dropPendingHover();
     };
     updateHoverWanted();
@@ -622,7 +647,10 @@ async function render({ model, el }) {
     };
 
     const onPointerMove = (event) => {
-        if (plot.pointer_move(...toPixels(event))) requestDraw();
+        if (plot.pointer_move(...toPixels(event), modifierBits(event))) {
+            requestDraw();
+            if (dragWanted) scheduleDrain();
+        }
         if (hoverWanted) queueHover(event);
         if (keysWanted) {
             [pointer.px, pointer.py] = toPixels(event);
@@ -682,7 +710,8 @@ async function render({ model, el }) {
     // discards the in-progress drag outright.
     const onPointerCancel = (event) => {
         dropPendingHover();
-        plot.cancel();
+        plot.cancel(...toPixels(event));
+        drainEvents();
         if (canvas.hasPointerCapture(event.pointerId)) {
             canvas.releasePointerCapture(event.pointerId);
         }
@@ -773,6 +802,7 @@ async function render({ model, el }) {
         canvas.removeEventListener("pointercancel", onPointerCancel);
         canvas.removeEventListener("pointerleave", onPointerLeave);
         cancelAnimationFrame(hoverFrame);
+        cancelAnimationFrame(dragFrame);
         canvas.removeEventListener("contextmenu", onContextMenu);
         canvas.removeEventListener("keydown", onKeyDown);
         canvas.removeEventListener("keyup", onKeyUp);

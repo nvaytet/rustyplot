@@ -187,7 +187,7 @@ class PointsArtist(Artist):
     def picker(self, value) -> None:
         wire = to_picker(value)
         self._figure._update_artist(self._id, props={"picker": wire})
-        self._pin(wire is not None)
+        self._pin(wire is not None or bool(self._spec()["props"].get("draggable")))
 
     def _read_xy(self) -> tuple[np.ndarray, np.ndarray]:
         buffers = self._spec()["buffers"]
@@ -348,6 +348,27 @@ class ScatterArtist(ColorMapped, PointsArtist):
         # count can re-broadcast the same scalar style to the new length.
         self._size_arg = size
         self._color_arg = color
+
+    @property
+    def draggable(self) -> bool:
+        """Whether the left button drags this artist's points.
+
+        The point follows the pointer inside the plot, with no round trip to
+        Python, and `xy` is updated where it is let go (or, if a ``"drag"``
+        callback is connected, as it moves). A press that does not move stays
+        a click. The events are ``"drag_start"``, ``"drag"`` and ``"drag_end"``
+        (see [`Figure.connect`][rustyplot.Figure.connect]); each carries one hit, the
+        dragged point at its new position. Dragging belongs to the left
+        button, so it is off while a toolbar tool is on. A draggable artist
+        is pickable too.
+        """
+        return bool(self._spec()["props"].get("draggable"))
+
+    @draggable.setter
+    def draggable(self, value: bool) -> None:
+        self._figure._update_artist(self._id, props={"draggable": bool(value)})
+        self._pin(bool(value) or self._spec()["props"].get("picker") is not None)
+        self._figure._sync_events()
 
     def _write(self, xs: np.ndarray, ys: np.ndarray, size=None, color=None, masked=_UNSET, **mapping) -> None:
         n = xs.size

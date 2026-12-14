@@ -115,6 +115,7 @@ class Axes:
         vmax: float | None = None,
         masked: dict | None = None,
         picker=None,
+        draggable: bool = False,
     ) -> ScatterArtist:
         """Draw points at `x`, `y` with the given pixel `size` and `color`.
 
@@ -130,6 +131,9 @@ class Axes:
 
         `picker` makes the points hittable by mouse events (see
         [`Figure.connect`][rustyplot.Figure.connect]): `True`, or a pixel tolerance.
+        `draggable=True` lets the left button drag a point (see
+        [`ScatterArtist.draggable`][rustyplot.ScatterArtist.draggable]); it makes
+        the points hittable too.
 
         Each call *adds* a new scatter artist to this axes, as in matplotlib.
 
@@ -155,6 +159,7 @@ class Axes:
         props = scatter_mapping({}, {"cmap": cmap, "vmin": vmin, "vmax": vmax}, values is not None)
         props["masked"] = scatter_masked({}, masked, values is not None)
         props["picker"] = to_picker(picker)
+        props["draggable"] = bool(draggable)
         under = underlying(chosen)
         artist_id = self._figure._add_artist(
             self._index,
@@ -171,7 +176,9 @@ class Axes:
         if color is None:
             self._cycled += 1
         handle = ScatterArtist(self._figure, artist_id, size, chosen)
-        handle._pin(props["picker"] is not None)
+        handle._pin(props["picker"] is not None or props["draggable"])
+        if draggable:
+            self._figure._sync_events()
         return handle
 
     def image(

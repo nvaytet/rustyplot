@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 #: Event names accepted by `Figure.connect`.
-EVENT_NAMES = ("press", "release", "click", "move", "enter", "leave", "scroll", "key_press", "key_release")
+EVENT_NAMES = ("press", "release", "click", "move", "enter", "leave", "scroll", "key_press", "key_release", "drag_start", "drag", "drag_end")
 
 
 class Hit(NamedTuple):
@@ -41,6 +41,10 @@ class Event:
     otherwise have `key` `None`. They carry the pointer's last position, and
     `axes`, `x`, `y` and `hits` as if it were there; with the pointer outside
     the plot `axes` is `None`. `button` is `None` and `clicks` is 0.
+
+    ``"drag_start"``, ``"drag"`` and ``"drag_end"`` describe a draggable point
+    being moved with the left button: `hits` holds just that point, with its
+    index and its new position, while `x`, `y` are where the pointer is.
     """
 
     name: str

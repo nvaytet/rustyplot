@@ -18,6 +18,7 @@ import weakref
 from typing import Callable
 
 import anywidget
+import numpy as np
 import traitlets
 
 from ._axes import Axes
@@ -212,6 +213,26 @@ class Figure(anywidget.AnyWidget):
         self._artists = [s for s in self._artists if s["id"] != artist_id]
         self._handles.pop(artist_id, None)
         self._pinned.pop(artist_id, None)
+        self._sync_events()
+
+    def _move_point(self, artist_id: int, index: int, x: float, y: float) -> None:
+        """Record a point the frontend has already moved.
+
+        The spec is edited in place, with its `rev`, so nothing is sent back:
+        the frontend already shows it, and an echo of a stale position would
+        pull the point back from under the pointer.
+        """
+        try:
+            spec = self._artist_spec(artist_id)
+        except ValueError:
+            return
+        buffers = spec["buffers"]
+        xs = np.frombuffer(buffers["x"], dtype=np.float32).copy()
+        ys = np.frombuffer(buffers["y"], dtype=np.float32).copy()
+        if not 0 <= index < xs.size:
+            return
+        xs[index], ys[index] = x, y
+        spec["buffers"] = {**buffers, "x": xs.tobytes(), "y": ys.tobytes()}
 
     def hold(self):
         """Batch every property write and artist change made inside the block
@@ -235,6 +256,10 @@ class Figure(anywidget.AnyWidget):
         ``"key_release"`` report the keyboard while the plot has focus (click
         it first), with the pointer's position and `hits`, so a key can act
         on the artist under the pointer. Holding a key down reports it once.
+        ``"drag_start"``, ``"drag"`` and ``"drag_end"`` follow a point of a
+        `draggable` scatter as the left button drags it (``"drag"`` at most
+        once per animation frame); each carries one hit, the point at its new
+        position.
         The event is an
         [`Event`][rustyplot.Event].
 
@@ -270,7 +295,12 @@ class Figure(anywidget.AnyWidget):
         return callback
 
     def _sync_events(self) -> None:
-        names = sorted({name for name, _ in self._listeners.values()})
+        names = {name for name, _ in self._listeners.values()}
+        # Python's copy of a dragged point is brought up to date from the
+        # drop, whether or not anyone is listening for it.
+        if any(s["props"].get("draggable") for s in self._artists):
+            names.add("drag_end")
+        names = sorted(names)
         if names != list(self._events):
             self._events = names
 
@@ -283,6 +313,9 @@ class Figure(anywidget.AnyWidget):
             event = event_from_message(self, content)
             if event is None:
                 return
+            if event.name in ("drag", "drag_end"):
+                for hit in event.hits:
+                    self._move_point(hit.artist._id, hit.index, hit.x, hit.y)
             for name, callback in list(self._listeners.values()):
                 if name == event.name:
                     callback(event)

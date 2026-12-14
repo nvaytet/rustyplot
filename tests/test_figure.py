@@ -329,6 +329,30 @@ def test_key_events_carry_the_key_and_the_hits_under_the_pointer(data):
     fig.disconnect(cid)
 
 
+def test_a_dragged_point_updates_python_quietly_from_the_drop(data):
+    fig, ax = rp.subplots()
+    pts = ax.scatter([0.0, 1.0, 2.0], [0.0, 1.0, 2.0], draggable=True)
+    assert pts.draggable and fig._events == ["drag_end"]
+    rev = fig._artists[0]["rev"]
+    sent = []
+    fig.observe(lambda change: sent.append(change), names="_artists")
+    seen = []
+    fig.connect("drag_end", seen.append)
+    hit = {"artist": pts._id, "index": 1, "x": 5.0, "y": -3.0}
+    fig._handle_frontend_msg(fig, mouse("drag_end", hits=[hit]), [])
+    assert pts.xy.tolist() == [[0.0, 0.0], [5.0, -3.0], [2.0, 2.0]]
+    assert seen[0].hits[0].index == 1
+    assert sent == [] and fig._artists[0]["rev"] == rev
+
+
+def test_draggable_can_be_switched_off_and_keeps_the_artist_reachable(data):
+    fig, ax = rp.subplots()
+    pts = ax.scatter(*data, draggable=True)
+    assert pts.draggable and pts._id in fig._pinned
+    pts.draggable = False
+    assert fig._events == [] and pts._id not in fig._pinned
+
+
 def test_margin_events_have_no_axes(data):
     fig, ax = rp.subplots()
     seen = []
@@ -947,7 +971,7 @@ def test_scatter_colour_by_value_sends_values_not_colours():
     pts = ax.scatter([0, 1, 2, 3], [0, 1, 2, 3], color=v, cmap="magma", vmin=0)
     (spec,) = artists(fig, "scatter")
     assert set(spec["buffers"]) == {"x", "y", "size", "values"}
-    assert spec["props"] == {"cmap": "magma", "vmin": 0.0, "vmax": None, "masked": NO_FIELD_MASK, "picker": None}
+    assert spec["props"] == {"cmap": "magma", "vmin": 0.0, "vmax": None, "masked": NO_FIELD_MASK, "picker": None, "draggable": False}
     assert np.array_equal(pts.color, v) and (pts.cmap, pts.vmin) == ("magma", 0.0)
     # Changing the mapping alone does not touch the data.
     pts.vmax = 7

@@ -127,7 +127,7 @@
             plot.set_mode("pan_zoom");
             canvas.addEventListener("pointerdown", (e) => plot.press(e.offsetX, e.offsetY, e.button, 0, e.timeStamp));
             canvas.addEventListener("pointermove", (e) => {
-                if (plot.pointer_move(e.offsetX, e.offsetY)) plot.draw();
+                if (plot.pointer_move(e.offsetX, e.offsetY, 0)) plot.draw();
             });
             canvas.addEventListener("pointerup", (e) => plot.release(e.offsetX, e.offsetY, e.button, 0, e.timeStamp));
         } catch (err) {

@@ -72,6 +72,9 @@ pub struct Axes2d {
     /// Artists that mouse events should hit-test; the rest never appear in
     /// an event's hits. Mutate through [`Axes2d::set_picker`].
     pub pickers: Vec<(ArtistId, Picker)>,
+    /// Artists whose points the left button can drag. They must also be in
+    /// `pickers` to be found. Mutate through [`Axes2d::set_draggable`].
+    pub draggables: Vec<ArtistId>,
 }
 
 /// How close to a point, in pixels, a pointer must be to hit its artist.
@@ -95,6 +98,7 @@ impl Default for Axes2d {
             colorbars: Vec::new(),
             bars: Vec::new(),
             pickers: Vec::new(),
+            draggables: Vec::new(),
         }
     }
 }
@@ -208,6 +212,7 @@ impl Axes2d {
         let before = self.artists.len();
         self.artists.retain(|(i, _)| *i != id);
         self.pickers.retain(|(i, _)| *i != id);
+        self.draggables.retain(|i| *i != id);
         self.artists.len() != before
     }
 
@@ -216,6 +221,14 @@ impl Axes2d {
         self.pickers.retain(|(i, _)| *i != id);
         if let Some(p) = picker {
             self.pickers.push((id, p));
+        }
+    }
+
+    /// Let the left button drag this artist's points, or (`false`) stop it.
+    pub fn set_draggable(&mut self, id: ArtistId, draggable: bool) {
+        self.draggables.retain(|i| *i != id);
+        if draggable {
+            self.draggables.push(id);
         }
     }
 
