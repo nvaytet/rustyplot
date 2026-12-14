@@ -443,6 +443,15 @@ async function render({ model, el }) {
         requestDraw();
     };
 
+    // Declared before `applyMode`, which runs during setup.
+    let pendingHover = null;
+    let hoverFrame = 0;
+    const dropPendingHover = () => {
+        cancelAnimationFrame(hoverFrame);
+        hoverFrame = 0;
+        pendingHover = null;
+    };
+
     // The mode is applied to wasm only when it really changes: `set_mode`
     // cancels any drag in progress.
     let appliedMode = null;
@@ -554,13 +563,6 @@ async function render({ model, el }) {
     // Pointer moves are only forwarded to the wasm module when some hover
     // event is wanted; otherwise `pointermove` costs one boolean test here.
     let hoverWanted = false;
-    let pendingHover = null;
-    let hoverFrame = 0;
-    const dropPendingHover = () => {
-        cancelAnimationFrame(hoverFrame);
-        hoverFrame = 0;
-        pendingHover = null;
-    };
     // The pointer's last position is only tracked for key events, which
     // report what is under it.
     let keysWanted = false;
