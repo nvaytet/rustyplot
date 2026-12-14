@@ -92,6 +92,8 @@ pub struct Plot {
     events: VecDeque<Vec<f64>>,
     /// Bit per event kind code (press 0 ... leave 5) someone listens to.
     subscribed: u16,
+    /// Whether any artist is draggable, so a press needs the core.
+    grabbable: bool,
     revision: u64,
 }
 
@@ -127,9 +129,15 @@ fn axes_index(scene: &Scene, axes: usize) -> Result<usize, JsError> {
 }
 
 impl Plot {
+    fn refresh_grabbable(&mut self) {
+        self.grabbable = self.scene.axes.iter().any(|a| !a.draggables.is_empty());
+    }
+
     fn set_artist(&mut self, axes: usize, id: u32, artist: Artist) -> Result<(), JsError> {
         let idx = axes_index(&self.scene, axes)?;
         artist.validate().map_err(|e| JsError::new(&e.to_string()))?;
+        // Python replaced the data, so a point held from the old data is let go quietly.
+        self.interaction.stop_point_drag(Some(ArtistId(id)), &self.scene);
         self.scene.axes[idx].set_artist(ArtistId(id), artist);
         self.revision += 1;
         self.renderer.upload(&self.scene, self.revision);
@@ -203,6 +211,7 @@ impl Plot {
             interaction: Interaction::new(),
             events: VecDeque::new(),
             subscribed: 0,
+            grabbable: false,
             revision: 0,
         })
     }
@@ -609,7 +618,9 @@ impl Plot {
     /// with a replay of the same state is harmless.
     pub fn remove_artist(&mut self, axes: usize, id: u32) -> Result<(), JsError> {
         let idx = axes_index(&self.scene, axes)?;
+        self.interaction.stop_point_drag(Some(ArtistId(id)), &self.scene);
         if self.scene.axes[idx].remove_artist(ArtistId(id)) {
+            self.refresh_grabbable();
             self.revision += 1;
             self.renderer.upload(&self.scene, self.revision);
         }
@@ -682,7 +693,7 @@ impl Plot {
         };
         // With nobody listening only a tool's left button needs the core.
         let tool_press = input.button == Button::Left && self.interaction.mode().is_some();
-        let grabbing = self.scene.axes.iter().any(|a| !a.draggables.is_empty());
+        let grabbing = input.button == Button::Left && !tool_press && self.grabbable;
         if self.subscribed & BUTTON_MASK == 0 && !tool_press && !grabbing {
             return;
         }
@@ -796,7 +807,13 @@ impl Plot {
     /// of it through `drag_start`, `drag` and `drag_end` events.
     pub fn set_draggable(&mut self, axes: usize, id: u32, enabled: bool) -> Result<(), JsError> {
         let idx = axes_index(&self.scene, axes)?;
+        if !enabled {
+            if let Some(e) = self.interaction.stop_point_drag(Some(ArtistId(id)), &self.scene) {
+                self.queue(&e);
+            }
+        }
         self.scene.axes[idx].set_draggable(ArtistId(id), enabled);
+        self.refresh_grabbable();
         Ok(())
     }
 
@@ -841,6 +858,9 @@ impl Plot {
                 )));
             }
         };
+        if let Some(e) = self.interaction.stop_point_drag(None, &self.scene) {
+            self.queue(&e);
+        }
         self.interaction.set_mode(mode);
         Ok(())
     }

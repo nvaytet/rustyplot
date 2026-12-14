@@ -179,6 +179,7 @@ struct PointDrag {
     offset: (f32, f32),
     /// Set once the pointer has moved past the click slop.
     moving: bool,
+    last: (f32, f32),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -324,6 +325,15 @@ impl Interaction {
         self.drop_point(px, py, Modifiers::default(), scene)
     }
 
+    /// Lets go of the held point if it belongs to `artist` (or whatever it
+    /// is, for `None`), for when its artist is replaced, removed or no longer
+    /// draggable. The `DragEnd` is where the point was last seen.
+    pub fn stop_point_drag(&mut self, artist: Option<ArtistId>, scene: &Scene) -> Option<PointerEvent> {
+        let d = self.point_drag.filter(|d| artist.is_none_or(|a| a == d.artist))?;
+        self.drop_point(d.last.0, d.last.1, Modifiers::default(), scene)
+    }
+
+
     /// A pointer button went down. The left button belongs to the active
     /// tool (pan or box zoom), which gets it and reports no event; every
     /// other press, and every press with no tool, is reported.
@@ -363,6 +373,7 @@ impl Interaction {
             pressed_at: (press.px, press.py),
             offset: (hit.x - dx, hit.y - dy),
             moving: false,
+            last: (press.px, press.py),
         })
     }
 
@@ -381,6 +392,8 @@ impl Interaction {
             return Vec::new();
         };
         let mut events = Vec::new();
+        d.last = (px, py);
+        self.point_drag = Some(d);
         if !d.moving {
             let (sx, sy) = d.pressed_at;
             if (px - sx).hypot(py - sy) <= self.click_slop_px {
@@ -425,9 +438,9 @@ impl Interaction {
     /// pointer stayed put. Empty for the left button of a tool's drag, whose
     /// box zoom is applied here.
     pub fn release(&mut self, input: PointerInput, scene: &mut Scene) -> Vec<PointerEvent> {
-        let ended = (input.button == Button::Left)
-            .then(|| self.drop_point(input.px, input.py, input.modifiers, scene))
-            .flatten();
+        // A browser reports a chord's last release, whichever button that
+        // was, so any release lets go of a held point.
+        let ended = self.drop_point(input.px, input.py, input.modifiers, scene);
         let mut events = self.release_button(input, scene);
         if let Some(end) = ended {
             // A drag is not a click, even if the point came back to where it started.
@@ -1352,5 +1365,29 @@ mod tests {
         assert!(!i.has_point_drag());
         i.press(input(50.0, 50.0, Button::Left, 9.0), &s);
         assert!(i.cancel(50.0, 50.0, &s).is_none());
+    }
+
+    #[test]
+    fn any_button_release_lets_go_of_a_held_point() {
+        let mut i = interaction();
+        let (mut s, _) = draggable_scene();
+        i.press(input(50.0, 50.0, Button::Left, 0.0), &s);
+        i.drag_points(70.0, 60.0, Modifiers::default(), &mut s);
+        let end = i.release(input(70.0, 60.0, Button::Right, 5.0), &mut s);
+        assert_eq!(end[0].kind, EventKind::DragEnd);
+        assert!(!i.has_point_drag());
+    }
+
+    #[test]
+    fn stopping_a_drag_is_limited_to_its_artist() {
+        let mut i = interaction();
+        let (mut s, id) = draggable_scene();
+        i.press(input(50.0, 50.0, Button::Left, 0.0), &s);
+        i.drag_points(70.0, 60.0, Modifiers::default(), &mut s);
+        assert!(i.stop_point_drag(Some(ArtistId(id.0 + 1)), &s).is_none());
+        assert!(i.has_point_drag());
+        let end = i.stop_point_drag(Some(id), &s).unwrap();
+        assert_eq!((end.kind, end.px, end.py), (EventKind::DragEnd, 70.0, 60.0));
+        assert!(!i.has_point_drag());
     }
 }

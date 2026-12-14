@@ -345,6 +345,16 @@ def test_a_dragged_point_updates_python_quietly_from_the_drop(data):
     assert sent == [] and fig._artists[0]["rev"] == rev
 
 
+def test_a_drop_meant_for_replaced_data_is_ignored(data):
+    fig, ax = rp.subplots()
+    pts = ax.scatter([0.0, 1.0, 2.0], [0.0, 1.0, 2.0], draggable=True)
+    old = fig._artists[0]["rev"]
+    pts.xy = [[10.0, 10.0], [20.0, 20.0], [30.0, 30.0]]
+    hit = {"artist": pts._id, "index": 1, "x": 7.0, "y": 8.0, "rev": old}
+    fig._handle_frontend_msg(fig, mouse("drag_end", hits=[hit]), [])
+    assert pts.xy.tolist()[1] == [20.0, 20.0]
+
+
 def test_draggable_can_be_switched_off_and_keeps_the_artist_reachable(data):
     fig, ax = rp.subplots()
     pts = ax.scatter(*data, draggable=True)

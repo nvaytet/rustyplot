@@ -83,12 +83,10 @@ async function render({ model, el }) {
 
     const canvas = document.createElement("canvas");
     canvas.className = "rustyplot-canvas";
-    // Focusable, so a click gives it the keyboard; the attributes tell
-    // JupyterLab not to treat keys typed here as notebook shortcuts (such as
-    // "d d" deleting the cell).
-    canvas.tabIndex = 0;
-    canvas.setAttribute("data-lm-suppress-shortcuts", "true");
-    canvas.setAttribute("data-jp-suppress-shortcuts", "true");
+    // Only while a key event is connected is it a tab stop that keeps keys
+    // from JupyterLab's notebook shortcuts (such as "d d" deleting the cell);
+    // `-1` still lets a click focus it.
+    canvas.tabIndex = -1;
     container.appendChild(canvas);
     body.appendChild(toolbar);
     body.appendChild(container);
@@ -582,6 +580,12 @@ async function render({ model, el }) {
         const wanted = model.get("_events");
         hoverWanted = ["move", "enter", "leave"].some((n) => wanted.includes(n));
         keysWanted = ["key_press", "key_release"].some((n) => wanted.includes(n));
+        const keyAttr = keysWanted ? "true" : null;
+        canvas.tabIndex = keysWanted ? 0 : -1;
+        for (const attr of ["data-lm-suppress-shortcuts", "data-jp-suppress-shortcuts"]) {
+            if (keyAttr) canvas.setAttribute(attr, keyAttr);
+            else canvas.removeAttribute(attr);
+        }
         dragWanted = ["drag_start", "drag"].some((n) => wanted.includes(n));
         if (!dragWanted) {
             cancelAnimationFrame(dragFrame);
@@ -618,7 +622,8 @@ async function render({ model, el }) {
             const hits = [];
             for (let i = 0; i < e[9]; i++) {
                 const [artist, index, x, y] = e.slice(12 + 4 * i, 16 + 4 * i);
-                hits.push({ artist, index, x, y });
+                // The revision lets Python discard a drop meant for data it has since replaced.
+                hits.push({ artist, index, x, y, rev: applied.get(artist)?.rev });
             }
             const key = name.startsWith("key_") ? String.fromCharCode(...e.slice(12 + 4 * e[9])) : null;
             model.send({
@@ -649,7 +654,7 @@ async function render({ model, el }) {
     };
 
     const onPointerMove = (event) => {
-        if (plot.pointer_move(...toPixels(event), modifierBits(event))) {
+        if (plot.pointer_move(...toPixels(event), dragWanted ? modifierBits(event) : 0)) {
             requestDraw();
             if (dragWanted) scheduleDrain();
         }
@@ -661,7 +666,7 @@ async function render({ model, el }) {
     };
 
     const onKey = (pressed) => (event) => {
-        if (!keysWanted || event.repeat) return;
+        if (event.repeat || !model.get("_events").includes(pressed ? "key_press" : "key_release")) return;
         plot.key(pressed, event.key, pointer.px, pointer.py, pointer.inside, modifierBits(event));
         drainEvents();
         // Keep the page from acting on keys the plot took (space and the

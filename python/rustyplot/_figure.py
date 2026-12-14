@@ -215,7 +215,7 @@ class Figure(anywidget.AnyWidget):
         self._pinned.pop(artist_id, None)
         self._sync_events()
 
-    def _move_point(self, artist_id: int, index: int, x: float, y: float) -> None:
+    def _move_point(self, artist_id: int, index: int, x: float, y: float, rev: int | None = None) -> None:
         """Record a point the frontend has already moved.
 
         The spec is edited in place, with its `rev`, so nothing is sent back:
@@ -225,6 +225,10 @@ class Figure(anywidget.AnyWidget):
         try:
             spec = self._artist_spec(artist_id)
         except ValueError:
+            return
+        if rev is not None and rev != spec["rev"]:
+            # The data was replaced while this message was in flight, so the
+            # index may name a different point now.
             return
         buffers = spec["buffers"]
         xs = np.frombuffer(buffers["x"], dtype=np.float32).copy()
@@ -314,8 +318,8 @@ class Figure(anywidget.AnyWidget):
             if event is None:
                 return
             if event.name in ("drag", "drag_end"):
-                for hit in event.hits:
-                    self._move_point(hit.artist._id, hit.index, hit.x, hit.y)
+                for h in content.get("hits", ()):
+                    self._move_point(h["artist"], h["index"], h["x"], h["y"], h.get("rev"))
             for name, callback in list(self._listeners.values()):
                 if name == event.name:
                     callback(event)
