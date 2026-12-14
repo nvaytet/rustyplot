@@ -124,11 +124,12 @@
                 plot.wheel(e.offsetX, e.offsetY, e.deltaY);
                 plot.draw();
             }, { passive: false });
-            canvas.addEventListener("pointerdown", (e) => plot.pointer_down(e.offsetX, e.offsetY));
+            plot.set_mode("pan_zoom");
+            canvas.addEventListener("pointerdown", (e) => plot.press(e.offsetX, e.offsetY, e.button, 0, e.timeStamp));
             canvas.addEventListener("pointermove", (e) => {
                 if (plot.pointer_move(e.offsetX, e.offsetY)) plot.draw();
             });
-            canvas.addEventListener("pointerup", () => plot.pointer_up());
+            canvas.addEventListener("pointerup", (e) => plot.release(e.offsetX, e.offsetY, e.button, 0, e.timeStamp));
         } catch (err) {
             fail(String(err));
         }

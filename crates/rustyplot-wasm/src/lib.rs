@@ -64,6 +64,8 @@ pub struct Plot {
     scene: Scene,
     interaction: Interaction,
     events: VecDeque<Vec<f64>>,
+    /// Bit per `EventKind` (press 1, release 2, click 4) someone listens to.
+    subscribed: u8,
     revision: u64,
 }
 
@@ -111,6 +113,17 @@ impl Plot {
 
 #[wasm_bindgen]
 impl Plot {
+    fn queue(&mut self, e: &PointerEvent) {
+        let bit = match e.kind {
+            EventKind::Press => 1,
+            EventKind::Release => 2,
+            EventKind::Click => 4,
+        };
+        if self.subscribed & bit != 0 {
+            self.events.push_back(encode_event(e));
+        }
+    }
+
     /// Create a figure with an `nrows x ncols` grid of axes, bound to a canvas.
     /// Async because adapter selection is async on the web.
     ///
@@ -157,6 +170,7 @@ impl Plot {
             scene,
             interaction: Interaction::new(),
             events: VecDeque::new(),
+            subscribed: 0,
             revision: 0,
         })
     }
@@ -634,22 +648,35 @@ impl Plot {
         let Some(input) = pointer_input(px, py, button, modifiers, time_ms) else {
             return;
         };
+        // With nobody listening only a tool's left button needs the core.
+        let tool_press = input.button == Button::Left && self.interaction.mode().is_some();
+        if self.subscribed == 0 && !tool_press {
+            return;
+        }
         if let Some(e) = self.interaction.press(input, &self.scene) {
-            self.events.push_back(encode_event(&e));
+            self.queue(&e);
         }
     }
 
-    /// A pointer button came up. Returns `true` if a tool changed the view
-    /// (a box zoom), so the caller should sync it and redraw.
+    /// A pointer button came up. Returns `true` if a tool drag ended, so the
+    /// caller should sync the view and redraw.
     pub fn release(&mut self, px: f32, py: f32, button: u8, modifiers: u8, time_ms: f64) -> bool {
         let Some(input) = pointer_input(px, py, button, modifiers, time_ms) else {
             return false;
         };
-        let before: Vec<_> = self.scene.axes.iter().map(|a| a.view).collect();
+        let was_dragging = self.interaction.is_dragging();
         for e in self.interaction.release(input, &mut self.scene) {
-            self.events.push_back(encode_event(&e));
+            self.queue(&e);
         }
-        before.iter().zip(&self.scene.axes).any(|(v, a)| *v != a.view)
+        was_dragging
+    }
+
+    /// Declare which events to queue: bitmask of press 1, release 2, click 4.
+    pub fn set_subscriptions(&mut self, mask: u8) {
+        self.subscribed = mask;
+        if mask == 0 {
+            self.events.clear();
+        }
     }
 
     /// Pops the oldest queued pointer event, flat-encoded as

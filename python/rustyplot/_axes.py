@@ -170,7 +170,9 @@ class Axes:
         )
         if color is None:
             self._cycled += 1
-        return ScatterArtist(self._figure, artist_id, size, chosen)
+        handle = ScatterArtist(self._figure, artist_id, size, chosen)
+        handle._pin(props["picker"] is not None)
+        return handle
 
     def image(
         self,
@@ -431,7 +433,9 @@ class Axes:
             for side, data in zip(("lower", "upper"), to_errors(value, xs.size, f"{axis}err"))
         }
         artist_id = self._add_line("plot", xs, ys, under, line, marker, color, masked, errors, errorbars, picker)
-        return LineArtist(self._figure, artist_id)
+        handle = LineArtist(self._figure, artist_id)
+        handle._pin(picker is not None and picker is not False)
+        return handle
 
     def step(
         self,

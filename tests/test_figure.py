@@ -368,6 +368,19 @@ def test_a_pickable_artist_is_found_without_keeping_its_handle(data):
     assert len(fig._handles) == 1
 
 
+def test_pickable_artists_are_pinned_only_while_pickable(data):
+    fig, ax = rp.subplots()
+    ax.plot(*data, picker=True)
+    assert len(fig._pinned) == 1
+    line = ax.plot(*data)
+    assert len(fig._pinned) == 1
+    line.picker = True
+    assert len(fig._pinned) == 2
+    line.picker = None
+    line.remove()
+    assert len(fig._pinned) == 1
+
+
 def test_picker_property_round_trips_and_validates(data):
     fig, ax = rp.subplots()
     line = ax.plot(*data, marker={"style": "o"})

@@ -159,6 +159,7 @@ async function render({ model, el }) {
     /** id -> {rev, axes, kind} of every artist already pushed into the wasm `Plot`. */
     const applied = new Map();
 
+    const pickable = new Set();
     const pushArtist = (spec) => {
         const b = spec.buffers;
         if (spec.kind === "scatter") {
@@ -276,9 +277,15 @@ async function render({ model, el }) {
         } else {
             throw new Error(`unknown artist kind ${JSON.stringify(spec.kind)}`);
         }
+        // Only touch the picker when it is, or just stopped being, set: the
+        // renderer keeps it across in-place updates.
         if (spec.kind === "scatter" || spec.kind === "line") {
             const picker = spec.props.picker;
-            plot.set_picker(spec.axes, spec.id, !!picker, picker?.radius ?? undefined);
+            if (picker || pickable.has(spec.id)) {
+                plot.set_picker(spec.axes, spec.id, !!picker, picker?.radius ?? undefined);
+                if (picker) pickable.add(spec.id);
+                else pickable.delete(spec.id);
+            }
         }
     };
 
@@ -524,11 +531,16 @@ async function render({ model, el }) {
 
     /** Forward the events the wasm queued to Python, but only those someone
      * subscribed to: an unwatched event costs nothing past this loop. */
+    const applySubscriptions = () => {
+        const wanted = model.get("_events");
+        plot.set_subscriptions(EVENT_KINDS.reduce((m, n, i) => m | (wanted.includes(n) ? 1 << i : 0), 0));
+    };
+    applySubscriptions();
+    model.on("change:_events", applySubscriptions);
+
     const drainEvents = () => {
-        const wanted = new Set(model.get("_events"));
         for (let e = plot.next_event(); e !== undefined; e = plot.next_event()) {
             const name = EVENT_KINDS[e[0]];
-            if (!wanted.has(name)) continue;
             const hits = [];
             for (let i = 0; i < e[9]; i++) {
                 const [artist, index, x, y] = e.slice(10 + 4 * i, 14 + 4 * i);
@@ -568,6 +580,7 @@ async function render({ model, el }) {
             canvas.releasePointerCapture(event.pointerId);
         }
         drainEvents();
+        // A pan has already moved the view; Python only learns of it here.
         if (viewChanged) syncView();
         // A box-zoom applies its new view only on release (not on every
         // move, unlike pan), and the marquee overlay needs to disappear

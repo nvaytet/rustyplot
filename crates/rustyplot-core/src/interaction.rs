@@ -306,9 +306,9 @@ impl Interaction {
     /// box zoom is applied here.
     pub fn release(&mut self, input: PointerInput, scene: &mut Scene) -> Vec<PointerEvent> {
         let Some(mut g) = self.gesture.filter(|g| g.button == input.button) else {
-            if input.button == Button::Left {
-                self.pointer_up(input.px, input.py, scene);
-            }
+            // A browser reports a chord's last release, whichever button that
+            // was, so any release must end a tool drag.
+            self.pointer_up(input.px, input.py, scene);
             return Vec::new();
         };
         self.gesture = None;
@@ -342,6 +342,9 @@ impl Interaction {
     /// Every pickable artist with a point within its tolerance, topmost first.
     fn hits(&self, axes_idx: usize, px: f32, py: f32, scene: &Scene) -> Vec<EventHit> {
         let axes = &scene.axes[axes_idx];
+        if axes.pickers.is_empty() {
+            return Vec::new();
+        }
         let (lx, ly) = (px - axes.rect.x, py - axes.rect.y);
         axes.pick_candidates()
             .filter_map(|(artist, a, radius)| {
@@ -865,5 +868,22 @@ mod tests {
         // Far from every point: nothing.
         let e = i.press(input(25.0, 75.0, Button::Left, 2000.0), &s).unwrap();
         assert!(e.hits.is_empty());
+    }
+
+    #[test]
+    fn any_release_ends_a_tool_drag() {
+        let mut i = interaction();
+        i.set_mode(Some(InteractionMode::PanZoom));
+        let mut s = scene();
+        i.press(input(50.0, 50.0, Button::Left, 0.0), &s);
+        assert!(i.is_dragging());
+        i.release(input(50.0, 50.0, Button::Right, 5.0), &mut s);
+        assert!(!i.is_dragging());
+    }
+
+    #[test]
+    fn no_pickers_means_no_hits_and_no_work() {
+        let s = scene();
+        assert!(interaction().hits(0, 50.0, 50.0, &s).is_empty());
     }
 }

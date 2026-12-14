@@ -142,12 +142,11 @@ class Artist:
         self._figure = figure
         self._id = artist_id
         figure._handles[artist_id] = self
-        self._pin()
 
-    def _pin(self) -> None:
+    def _pin(self, pickable: bool) -> None:
         # A pickable artist must stay reachable for events to name it, even
         # if the caller never kept the handle (`ax.scatter(..., picker=True)`).
-        if self._spec()["props"].get("picker") is not None:
+        if pickable:
             self._figure._pinned[self._id] = self
         else:
             self._figure._pinned.pop(self._id, None)
@@ -176,7 +175,8 @@ class PointsArtist(Artist):
 
         `None` (the default) is not pickable, `True` hits a point when the
         pointer is within its marker radius plus 3 px, and a number is that
-        tolerance in pixels. Only points with a visible marker can be hit.
+        tolerance in pixels. Only points with a visible marker can be hit. For a
+        scatter with several sizes, `True` uses the largest marker's radius.
         """
         p = self._spec()["props"].get("picker")
         if p is None:
@@ -185,8 +185,9 @@ class PointsArtist(Artist):
 
     @picker.setter
     def picker(self, value) -> None:
-        self._figure._update_artist(self._id, props={"picker": to_picker(value)})
-        self._pin()
+        wire = to_picker(value)
+        self._figure._update_artist(self._id, props={"picker": wire})
+        self._pin(wire is not None)
 
     def _read_xy(self) -> tuple[np.ndarray, np.ndarray]:
         buffers = self._spec()["buffers"]
