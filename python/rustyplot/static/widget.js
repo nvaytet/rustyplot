@@ -276,6 +276,10 @@ async function render({ model, el }) {
         } else {
             throw new Error(`unknown artist kind ${JSON.stringify(spec.kind)}`);
         }
+        if (spec.kind === "scatter" || spec.kind === "line") {
+            const picker = spec.props.picker;
+            plot.set_picker(spec.axes, spec.id, !!picker, picker?.radius ?? undefined);
+        }
     };
 
     /** Reconcile the wasm `Plot` with the model's `_artists` list: push new
@@ -507,9 +511,50 @@ async function render({ model, el }) {
     };
     model.on("msg:custom", onMessage);
 
+    const BUTTON_NAMES = ["left", "middle", "right"];
+    const EVENT_KINDS = ["press", "release", "click"];
+    const MODIFIER_BITS = [
+        [1, "shift"],
+        [2, "ctrl"],
+        [4, "alt"],
+        [8, "meta"],
+    ];
+    const modifierBits = (event) =>
+        (event.shiftKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) | (event.altKey ? 4 : 0) | (event.metaKey ? 8 : 0);
+
+    /** Forward the events the wasm queued to Python, but only those someone
+     * subscribed to: an unwatched event costs nothing past this loop. */
+    const drainEvents = () => {
+        const wanted = new Set(model.get("_events"));
+        for (let e = plot.next_event(); e !== undefined; e = plot.next_event()) {
+            const name = EVENT_KINDS[e[0]];
+            if (!wanted.has(name)) continue;
+            const hits = [];
+            for (let i = 0; i < e[9]; i++) {
+                const [artist, index, x, y] = e.slice(10 + 4 * i, 14 + 4 * i);
+                hits.push({ artist, index, x, y });
+            }
+            model.send({
+                type: "mouse",
+                name,
+                axes: e[1] < 0 ? null : e[1],
+                x: Number.isNaN(e[2]) ? null : e[2],
+                y: Number.isNaN(e[3]) ? null : e[3],
+                // CSS pixels, as the canvas is laid out; wasm works in device pixels.
+                px: e[4] / dpr(),
+                py: e[5] / dpr(),
+                button: BUTTON_NAMES[e[6]],
+                modifiers: MODIFIER_BITS.filter(([bit]) => e[7] & bit).map(([, n]) => n),
+                clicks: e[8],
+                hits,
+            });
+        }
+    };
+
     const onPointerDown = (event) => {
         canvas.setPointerCapture(event.pointerId);
-        plot.pointer_down(...toPixels(event));
+        plot.press(...toPixels(event), event.button, modifierBits(event), event.timeStamp);
+        drainEvents();
     };
 
     const onPointerMove = (event) => {
@@ -518,35 +563,25 @@ async function render({ model, el }) {
 
     const onPointerUp = (event) => {
         const [px, py] = toPixels(event);
-        const wasClick = plot.pointer_up(px, py);
+        const viewChanged = plot.release(px, py, event.button, modifierBits(event), event.timeStamp);
         if (canvas.hasPointerCapture(event.pointerId)) {
             canvas.releasePointerCapture(event.pointerId);
         }
-        if (wasClick) {
-            const hit = plot.pick(px, py);
-            const dataAt = plot.data_at(px, py);
-            model.send({
-                type: "click",
-                // `data_at` reports the containing axes even when no point
-                // was hit; `pick` (which does report a series/index) only
-                // returns a value when a point actually was hit, so it
-                // cannot answer "which axes" on its own for an empty-space
-                // click inside a valid axes.
-                axes: dataAt ? dataAt[0] : null,
-                x: dataAt ? dataAt[1] : null,
-                y: dataAt ? dataAt[2] : null,
-                artist: hit ? hit[1] : null,
-                index: hit ? hit[2] : null,
-                point_x: hit ? hit[3] : null,
-                point_y: hit ? hit[4] : null,
-            });
-        } else {
-            syncView();
-        }
+        drainEvents();
+        if (viewChanged) syncView();
         // A box-zoom applies its new view only on release (not on every
         // move, unlike pan), and the marquee overlay needs to disappear
         // either way; redraw unconditionally to cover both.
         requestDraw();
+    };
+
+    // Replace the browser's context menu only when a callback wants the
+    // right button, so the menu stays available otherwise.
+    const onContextMenu = (event) => {
+        const wanted = model.get("_events");
+        if (wanted.includes("press") || wanted.includes("release") || wanted.includes("click")) {
+            event.preventDefault();
+        }
     };
 
     // Unlike `pointerup`, a `pointercancel` (the OS/browser interrupting the
@@ -579,6 +614,7 @@ async function render({ model, el }) {
     canvas.addEventListener("pointermove", onPointerMove);
     canvas.addEventListener("pointerup", onPointerUp);
     canvas.addEventListener("pointercancel", onPointerCancel);
+    canvas.addEventListener("contextmenu", onContextMenu);
     canvas.addEventListener("wheel", onWheel, { passive: false });
 
     const observer = new ResizeObserver(() => {
@@ -630,6 +666,7 @@ async function render({ model, el }) {
         canvas.removeEventListener("pointermove", onPointerMove);
         canvas.removeEventListener("pointerup", onPointerUp);
         canvas.removeEventListener("pointercancel", onPointerCancel);
+        canvas.removeEventListener("contextmenu", onContextMenu);
         canvas.removeEventListener("wheel", onWheel);
         model.off("change:_artists", onArtistsChange);
         model.off("change:titles", onLabelsChange);

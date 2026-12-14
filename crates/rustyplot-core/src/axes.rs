@@ -10,6 +10,9 @@ use crate::scene::{LineSeries, ScatterSeries};
 use crate::ticks::nice_ticks;
 use crate::view::{Rect, View2d};
 
+/// Pixels added to a marker's radius by [`Picker::Auto`].
+const AUTO_PICK_SLACK_PX: f32 = 3.0;
+
 /// Target number of ticks per axis; `nice_ticks` may return a couple more or
 /// fewer to keep round numbers.
 pub const TARGET_TICK_COUNT: usize = 5;
@@ -66,6 +69,17 @@ pub struct Axes2d {
     pub colorbars: Vec<(ArtistId, Colorbar)>,
     /// Where each drawable colorbar sits, set by [`Axes2d::layout`].
     pub bars: Vec<BarPlacement>,
+    /// Artists that mouse events should hit-test; the rest never appear in
+    /// an event's hits. Mutate through [`Axes2d::set_picker`].
+    pub pickers: Vec<(ArtistId, Picker)>,
+}
+
+/// How close to a point, in pixels, a pointer must be to hit its artist.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Picker {
+    /// The marker radius plus a few pixels of slack.
+    Auto,
+    Radius(f32),
 }
 
 impl Default for Axes2d {
@@ -80,6 +94,7 @@ impl Default for Axes2d {
             rect: Rect::default(),
             colorbars: Vec::new(),
             bars: Vec::new(),
+            pickers: Vec::new(),
         }
     }
 }
@@ -192,7 +207,29 @@ impl Axes2d {
     pub fn remove_artist(&mut self, id: ArtistId) -> bool {
         let before = self.artists.len();
         self.artists.retain(|(i, _)| *i != id);
+        self.pickers.retain(|(i, _)| *i != id);
         self.artists.len() != before
+    }
+
+    /// Make an artist hit-testable by mouse events, or (`None`) stop it being.
+    pub fn set_picker(&mut self, id: ArtistId, picker: Option<Picker>) {
+        self.pickers.retain(|(i, _)| *i != id);
+        if let Some(p) = picker {
+            self.pickers.push((id, p));
+        }
+    }
+
+    /// Pickable artists, topmost (drawn last) first, with their tolerance in
+    /// pixels. Artists without points to hit are skipped.
+    pub fn pick_candidates(&self) -> impl Iterator<Item = (ArtistId, &Artist, f32)> {
+        self.artists.iter().rev().filter_map(|(id, a)| {
+            let (_, p) = self.pickers.iter().find(|(i, _)| i == id)?;
+            let r = match *p {
+                Picker::Radius(r) => r,
+                Picker::Auto => a.marker_radius() + AUTO_PICK_SLACK_PX,
+            };
+            Some((*id, a, r))
+        })
     }
 
     pub fn scatters(&self) -> impl Iterator<Item = &ScatterSeries> {

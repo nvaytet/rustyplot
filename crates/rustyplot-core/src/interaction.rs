@@ -15,6 +15,91 @@ pub struct PickHit {
     pub distance_px: f32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    Left,
+    Middle,
+    Right,
+}
+
+/// Keyboard modifiers held during an event, as a bitmask.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modifiers(pub u8);
+
+impl Modifiers {
+    pub const SHIFT: u8 = 1;
+    pub const CTRL: u8 = 2;
+    pub const ALT: u8 = 4;
+    pub const META: u8 = 8;
+}
+
+/// A raw pointer button transition from a frontend.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PointerInput {
+    pub px: f32,
+    pub py: f32,
+    pub button: Button,
+    pub modifiers: Modifiers,
+    /// Any monotonic clock, in milliseconds; only differences are used.
+    pub time_ms: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EventKind {
+    Press,
+    Release,
+    /// A release that follows its press without moving beyond the click slop.
+    Click,
+}
+
+/// One pickable point under the pointer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EventHit {
+    pub artist: ArtistId,
+    pub index: usize,
+    pub x: f32,
+    pub y: f32,
+}
+
+/// What a frontend reports to user callbacks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PointerEvent {
+    pub kind: EventKind,
+    /// The axes under the pointer, `None` in the figure margins.
+    pub axes: Option<usize>,
+    /// Data coordinates; `None` exactly when `axes` is.
+    pub data: Option<(f32, f32)>,
+    pub px: f32,
+    pub py: f32,
+    pub button: Button,
+    pub modifiers: Modifiers,
+    /// 1 for a lone press, 2 for the second of a quick pair, and so on.
+    pub clicks: u32,
+    /// Pickable artists under the pointer, topmost first.
+    pub hits: Vec<EventHit>,
+}
+
+/// Presses closer together than this in time and space continue a multi-click.
+const MULTI_CLICK_MS: f64 = 400.0;
+const MULTI_CLICK_PX: f32 = 5.0;
+
+/// A press that no tool claimed, tracked until its release.
+#[derive(Clone, Copy, Debug)]
+struct Gesture {
+    button: Button,
+    last: (f32, f32),
+    travelled: f32,
+    clicks: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PreviousPress {
+    button: Button,
+    at: (f32, f32),
+    time_ms: f64,
+    clicks: u32,
+}
+
 /// Which gesture a drag/scroll currently performs. Toolbar buttons in every
 /// frontend (native and notebook) just call [`Interaction::set_mode`]; the
 /// gating below is the single place that decides what pan/box-zoom/scroll
@@ -50,6 +135,8 @@ pub struct Interaction {
     /// reaches [`Interaction::pick`] via `pointer_up`'s click/drag split).
     mode: Option<InteractionMode>,
     drag: Option<DragState>,
+    gesture: Option<Gesture>,
+    previous_press: Option<PreviousPress>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -77,6 +164,8 @@ impl Default for Interaction {
             click_slop_px: 4.0,
             mode: None,
             drag: None,
+            gesture: None,
+            previous_press: None,
         }
     }
 }
@@ -118,6 +207,10 @@ impl Interaction {
     /// Returns `true` if the view (or, in box-zoom mode, the in-progress
     /// selection rectangle) changed and a redraw is needed.
     pub fn pointer_move(&mut self, px: f32, py: f32, scene: &mut Scene) -> bool {
+        if let Some(g) = self.gesture.as_mut() {
+            g.travelled += ((px - g.last.0).powi(2) + (py - g.last.1).powi(2)).sqrt();
+            g.last = (px, py);
+        }
         let Some(drag) = self.drag.as_mut() else {
             return false;
         };
@@ -181,6 +274,82 @@ impl Interaction {
     /// commit a box-zoom or count as a click the way `pointer_up` would.
     pub fn cancel(&mut self) {
         self.drag = None;
+        self.gesture = None;
+    }
+
+    /// A pointer button went down. The left button belongs to the active
+    /// tool (pan or box zoom), which gets it and reports no event; every
+    /// other press, and every press with no tool, is reported.
+    pub fn press(&mut self, input: PointerInput, scene: &Scene) -> Option<PointerEvent> {
+        if input.button == Button::Left && self.mode.is_some() {
+            self.pointer_down(input.px, input.py, scene);
+            return None;
+        }
+        let at = (input.px, input.py);
+        let clicks = match self.previous_press {
+            Some(p)
+                if p.button == input.button
+                    && input.time_ms - p.time_ms <= MULTI_CLICK_MS
+                    && (at.0 - p.at.0).hypot(at.1 - p.at.1) <= MULTI_CLICK_PX =>
+            {
+                p.clicks + 1
+            }
+            _ => 1,
+        };
+        self.previous_press = Some(PreviousPress { button: input.button, at, time_ms: input.time_ms, clicks });
+        self.gesture = Some(Gesture { button: input.button, last: at, travelled: 0.0, clicks });
+        Some(self.event(EventKind::Press, input, clicks, scene))
+    }
+
+    /// A pointer button came up: the `Release` it ends, then a `Click` if the
+    /// pointer stayed put. Empty for the left button of a tool's drag, whose
+    /// box zoom is applied here.
+    pub fn release(&mut self, input: PointerInput, scene: &mut Scene) -> Vec<PointerEvent> {
+        let Some(mut g) = self.gesture.filter(|g| g.button == input.button) else {
+            if input.button == Button::Left {
+                self.pointer_up(input.px, input.py, scene);
+            }
+            return Vec::new();
+        };
+        self.gesture = None;
+        g.travelled += ((input.px - g.last.0).powi(2) + (input.py - g.last.1).powi(2)).sqrt();
+        let mut events = vec![self.event(EventKind::Release, input, g.clicks, scene)];
+        if g.travelled <= self.click_slop_px {
+            events.push(self.event(EventKind::Click, input, g.clicks, scene));
+        }
+        events
+    }
+
+    fn event(&self, kind: EventKind, input: PointerInput, clicks: u32, scene: &Scene) -> PointerEvent {
+        let axes = scene.axes_at(input.px, input.py);
+        let data = axes.map(|a| {
+            let ax = &scene.axes[a];
+            ax.view.screen_to_data(input.px - ax.rect.x, input.py - ax.rect.y, ax.rect.viewport())
+        });
+        PointerEvent {
+            kind,
+            axes,
+            data,
+            px: input.px,
+            py: input.py,
+            button: input.button,
+            modifiers: input.modifiers,
+            clicks,
+            hits: axes.map_or_else(Vec::new, |a| self.hits(a, input.px, input.py, scene)),
+        }
+    }
+
+    /// Every pickable artist with a point within its tolerance, topmost first.
+    fn hits(&self, axes_idx: usize, px: f32, py: f32, scene: &Scene) -> Vec<EventHit> {
+        let axes = &scene.axes[axes_idx];
+        let (lx, ly) = (px - axes.rect.x, py - axes.rect.y);
+        axes.pick_candidates()
+            .filter_map(|(artist, a, radius)| {
+                let (index, _) = a.nearest(lx, ly, &axes.view, axes.rect.viewport(), radius)?;
+                let (x, y) = a.point(index)?;
+                Some(EventHit { artist, index, x, y })
+            })
+            .collect()
     }
 
     /// Wheel zoom anchored at the cursor. `delta` follows the browser convention
@@ -579,5 +748,122 @@ mod tests {
         let scatter = axes.push(ScatterSeries::new(vec![1.0], vec![1.0], 4.0, [0.0; 4]));
         let hit = interaction().pick(50.0, 50.0, &s).unwrap();
         assert_eq!(hit.artist, scatter);
+    }
+
+    fn input(px: f32, py: f32, button: Button, time_ms: f64) -> PointerInput {
+        PointerInput { px, py, button, modifiers: Modifiers::default(), time_ms }
+    }
+
+    fn pickable_scene() -> (Scene, ArtistId) {
+        let mut s = scene();
+        let id = s.primary().artists[0].0;
+        s.primary_mut().set_picker(id, Some(crate::axes::Picker::Auto));
+        (s, id)
+    }
+
+    #[test]
+    fn press_and_release_report_axes_data_button_and_click() {
+        let mut i = interaction();
+        let mut s = scene();
+        let press = i.press(input(50.0, 50.0, Button::Right, 0.0), &s).unwrap();
+        assert_eq!(press.kind, EventKind::Press);
+        assert_eq!(press.button, Button::Right);
+        assert_eq!(press.axes, Some(0));
+        assert_eq!(press.data, Some((1.0, 1.0)));
+        assert!(press.hits.is_empty());
+        let kinds: Vec<_> = i
+            .release(input(50.0, 50.0, Button::Right, 10.0), &mut s)
+            .iter()
+            .map(|e| e.kind)
+            .collect();
+        assert_eq!(kinds, [EventKind::Release, EventKind::Click]);
+    }
+
+    #[test]
+    fn a_drag_releases_without_a_click() {
+        let mut i = interaction();
+        let mut s = scene();
+        i.press(input(50.0, 50.0, Button::Middle, 0.0), &s);
+        i.pointer_move(70.0, 50.0, &mut s);
+        let kinds: Vec<_> = i
+            .release(input(70.0, 50.0, Button::Middle, 10.0), &mut s)
+            .iter()
+            .map(|e| e.kind)
+            .collect();
+        assert_eq!(kinds, [EventKind::Release]);
+    }
+
+    #[test]
+    fn margins_have_no_axes_or_data() {
+        let mut i = interaction();
+        let s = scene();
+        let e = i.press(input(500.0, 500.0, Button::Left, 0.0), &s).unwrap();
+        assert_eq!((e.axes, e.data), (None, None));
+    }
+
+    #[test]
+    fn the_active_tool_claims_the_left_button_only() {
+        let mut i = interaction();
+        i.set_mode(Some(InteractionMode::PanZoom));
+        let mut s = scene();
+        assert!(i.press(input(50.0, 50.0, Button::Left, 0.0), &s).is_none());
+        assert!(i.release(input(50.0, 50.0, Button::Left, 5.0), &mut s).is_empty());
+        let right = i.press(input(50.0, 50.0, Button::Right, 10.0), &s);
+        assert!(right.is_some());
+        assert_eq!(i.release(input(50.0, 50.0, Button::Right, 15.0), &mut s).len(), 2);
+    }
+
+    #[test]
+    fn a_middle_press_does_not_disturb_a_tool_drag() {
+        let mut i = interaction();
+        i.set_mode(Some(InteractionMode::PanZoom));
+        let mut s = scene();
+        let before = s.primary().view;
+        i.press(input(50.0, 50.0, Button::Left, 0.0), &s);
+        i.press(input(50.0, 50.0, Button::Middle, 1.0), &s);
+        i.release(input(50.0, 50.0, Button::Middle, 2.0), &mut s);
+        assert!(i.pointer_move(60.0, 50.0, &mut s));
+        assert_ne!(s.primary().view, before);
+    }
+
+    #[test]
+    fn quick_presses_in_place_count_up_and_slow_or_moved_ones_reset() {
+        let mut i = interaction();
+        let s = scene();
+        let clicks = |i: &mut Interaction, px, t| i.press(input(px, 50.0, Button::Left, t), &s).unwrap().clicks;
+        assert_eq!(clicks(&mut i, 50.0, 0.0), 1);
+        assert_eq!(clicks(&mut i, 51.0, 100.0), 2);
+        assert_eq!(clicks(&mut i, 51.0, 200.0), 3);
+        assert_eq!(clicks(&mut i, 51.0, 900.0), 1);
+        assert_eq!(clicks(&mut i, 80.0, 950.0), 1);
+    }
+
+    #[test]
+    fn the_release_carries_its_presses_click_count() {
+        let mut i = interaction();
+        let mut s = scene();
+        i.press(input(50.0, 50.0, Button::Left, 0.0), &s);
+        i.release(input(50.0, 50.0, Button::Left, 10.0), &mut s);
+        i.press(input(50.0, 50.0, Button::Left, 100.0), &s);
+        let e = i.release(input(50.0, 50.0, Button::Left, 110.0), &mut s);
+        assert!(e.iter().all(|e| e.clicks == 2));
+    }
+
+    #[test]
+    fn only_pickable_artists_are_hit_topmost_first() {
+        let (mut s, id) = pickable_scene();
+        let top = s.primary_mut().push(ScatterSeries::new(vec![1.0], vec![1.0], 4.0, [0.0; 4]));
+        let mut i = interaction();
+        // The top artist is not pickable, so it neither hits nor blocks.
+        let e = i.press(input(50.0, 50.0, Button::Left, 0.0), &s).unwrap();
+        assert_eq!(e.hits.iter().map(|h| h.artist).collect::<Vec<_>>(), [id]);
+        s.primary_mut().set_picker(top, Some(crate::axes::Picker::Radius(2.0)));
+        let e = i.press(input(50.0, 50.0, Button::Left, 1000.0), &s).unwrap();
+        assert_eq!(e.hits.iter().map(|h| h.artist).collect::<Vec<_>>(), [top, id]);
+        assert_eq!(e.hits[0].index, 0);
+        assert_eq!((e.hits[0].x, e.hits[0].y), (1.0, 1.0));
+        // Far from every point: nothing.
+        let e = i.press(input(25.0, 75.0, Button::Left, 2000.0), &s).unwrap();
+        assert!(e.hits.is_empty());
     }
 }

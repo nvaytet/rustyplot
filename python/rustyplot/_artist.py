@@ -122,12 +122,35 @@ def scatter_masked(old: dict, passed, mapped: bool) -> dict:
     return wire
 
 
+def to_picker(value) -> dict | None:
+    """Wire form of a `picker`: `None` (not pickable) or `{"radius": r | None}`."""
+    if value is None or value is False:
+        return None
+    if value is True:
+        return {"radius": None}
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0:
+        return {"radius": float(value)}
+    raise ValueError(
+        f"`picker` must be None, True, or a tolerance in pixels (>= 0), got {value!r}."
+    )
+
+
 class Artist:
     """Base of every handle: an id into the figure's artist list."""
 
     def __init__(self, figure, artist_id: int) -> None:
         self._figure = figure
         self._id = artist_id
+        figure._handles[artist_id] = self
+        self._pin()
+
+    def _pin(self) -> None:
+        # A pickable artist must stay reachable for events to name it, even
+        # if the caller never kept the handle (`ax.scatter(..., picker=True)`).
+        if self._spec()["props"].get("picker") is not None:
+            self._figure._pinned[self._id] = self
+        else:
+            self._figure._pinned.pop(self._id, None)
 
     def _spec(self) -> dict:
         return self._figure._artist_spec(self._id)
@@ -146,6 +169,24 @@ class PointsArtist(Artist):
 
     def _write(self, xs: np.ndarray, ys: np.ndarray, **style) -> None:
         raise NotImplementedError
+
+    @property
+    def picker(self):
+        """Whether mouse events report this artist among their `hits`.
+
+        `None` (the default) is not pickable, `True` hits a point when the
+        pointer is within its marker radius plus 3 px, and a number is that
+        tolerance in pixels. Only points with a visible marker can be hit.
+        """
+        p = self._spec()["props"].get("picker")
+        if p is None:
+            return None
+        return True if p["radius"] is None else p["radius"]
+
+    @picker.setter
+    def picker(self, value) -> None:
+        self._figure._update_artist(self._id, props={"picker": to_picker(value)})
+        self._pin()
 
     def _read_xy(self) -> tuple[np.ndarray, np.ndarray]:
         buffers = self._spec()["buffers"]

@@ -7,8 +7,10 @@
 
 use rustyplot_core::{
     Artist, ArtistId, Backend, Colorbar, Colormap, HeatmapSeries, ImageSeries, Interaction, Origin, Line, LineSeries, LineStyle, Marker, MarkerStyle, MaskStyle, MaskedCells, ErrorBars, ErrorRange, MaskedLine,
+    Button, EventKind, Modifiers, Picker, PointerEvent, PointerInput,
     Scene, ScatterSeries, Side, Size, View2d, Viewport,
 };
+use std::collections::VecDeque;
 use wasm_bindgen::prelude::*;
 use web_sys::HtmlCanvasElement;
 
@@ -18,11 +20,50 @@ pub fn start() {
     let _ = console_log::init_with_level(log::Level::Warn);
 }
 
+fn pointer_input(px: f32, py: f32, button: u8, modifiers: u8, time_ms: f64) -> Option<PointerInput> {
+    let button = match button {
+        0 => Button::Left,
+        1 => Button::Middle,
+        2 => Button::Right,
+        _ => return None,
+    };
+    Some(PointerInput { px, py, button, modifiers: Modifiers(modifiers), time_ms })
+}
+
+fn encode_event(e: &PointerEvent) -> Vec<f64> {
+    let (x, y) = e.data.map_or((f64::NAN, f64::NAN), |(x, y)| (x as f64, y as f64));
+    let mut v = vec![
+        match e.kind {
+            EventKind::Press => 0.0,
+            EventKind::Release => 1.0,
+            EventKind::Click => 2.0,
+        },
+        e.axes.map_or(-1.0, |a| a as f64),
+        x,
+        y,
+        e.px as f64,
+        e.py as f64,
+        match e.button {
+            Button::Left => 0.0,
+            Button::Middle => 1.0,
+            Button::Right => 2.0,
+        },
+        e.modifiers.0 as f64,
+        e.clicks as f64,
+        e.hits.len() as f64,
+    ];
+    for h in &e.hits {
+        v.extend([h.artist.0 as f64, h.index as f64, h.x as f64, h.y as f64]);
+    }
+    v
+}
+
 #[wasm_bindgen]
 pub struct Plot {
     renderer: rustyplot_render::Renderer,
     scene: Scene,
     interaction: Interaction,
+    events: VecDeque<Vec<f64>>,
     revision: u64,
 }
 
@@ -115,6 +156,7 @@ impl Plot {
             renderer,
             scene,
             interaction: Interaction::new(),
+            events: VecDeque::new(),
             revision: 0,
         })
     }
@@ -585,8 +627,46 @@ impl Plot {
         self.renderer.resize(width, height);
     }
 
-    pub fn pointer_down(&mut self, px: f32, py: f32) {
-        self.interaction.pointer_down(px, py, &self.scene);
+    /// A pointer button went down. `button` is the DOM `MouseEvent.button`
+    /// (0 left, 1 middle, 2 right), `modifiers` a bitmask of shift 1, ctrl 2,
+    /// alt 4, meta 8. Events for callbacks are queued for [`Plot::next_event`].
+    pub fn press(&mut self, px: f32, py: f32, button: u8, modifiers: u8, time_ms: f64) {
+        let Some(input) = pointer_input(px, py, button, modifiers, time_ms) else {
+            return;
+        };
+        if let Some(e) = self.interaction.press(input, &self.scene) {
+            self.events.push_back(encode_event(&e));
+        }
+    }
+
+    /// A pointer button came up. Returns `true` if a tool changed the view
+    /// (a box zoom), so the caller should sync it and redraw.
+    pub fn release(&mut self, px: f32, py: f32, button: u8, modifiers: u8, time_ms: f64) -> bool {
+        let Some(input) = pointer_input(px, py, button, modifiers, time_ms) else {
+            return false;
+        };
+        let before: Vec<_> = self.scene.axes.iter().map(|a| a.view).collect();
+        for e in self.interaction.release(input, &mut self.scene) {
+            self.events.push_back(encode_event(&e));
+        }
+        before.iter().zip(&self.scene.axes).any(|(v, a)| *v != a.view)
+    }
+
+    /// Pops the oldest queued pointer event, flat-encoded as
+    /// `[kind, axes, x, y, px, py, button, modifiers, clicks, n_hits,
+    /// (artist, index, x, y) * n_hits]` with kind 0 press, 1 release, 2 click;
+    /// `axes` -1 and `x`/`y` NaN outside every axes.
+    pub fn next_event(&mut self) -> Option<Box<[f64]>> {
+        self.events.pop_front().map(Vec::into_boxed_slice)
+    }
+
+    /// Make an artist hit-testable by mouse events. `radius` overrides the
+    /// default tolerance (marker radius plus a few pixels).
+    pub fn set_picker(&mut self, axes: usize, id: u32, enabled: bool, radius: Option<f32>) -> Result<(), JsError> {
+        let idx = axes_index(&self.scene, axes)?;
+        let picker = enabled.then_some(radius.map_or(Picker::Auto, Picker::Radius));
+        self.scene.axes[idx].set_picker(ArtistId(id), picker);
+        Ok(())
     }
 
     /// Returns `true` when the view (or the box-zoom marquee) changed and
@@ -627,34 +707,6 @@ impl Plot {
         };
         self.interaction.set_mode(mode);
         Ok(())
-    }
-
-    /// Hit test, returning `[axes, artist_id, index, x, y, distance_px]` or `undefined`.
-    pub fn pick(&self, px: f32, py: f32) -> Option<Box<[f64]>> {
-        self.interaction.pick(px, py, &self.scene).map(|h| {
-            Box::new([
-                h.axes as f64,
-                h.artist.0 as f64,
-                h.index as f64,
-                h.x as f64,
-                h.y as f64,
-                h.distance_px as f64,
-            ]) as Box<[f64]>
-        })
-    }
-
-    /// The containing axes and data coordinates under a pixel, as
-    /// `[axes, x, y]`, or `undefined` if the pixel is outside every axes'
-    /// plot area. The axes index is included (not just `[x, y]`) so a
-    /// caller can identify which axes was clicked even when the click
-    /// misses every point -- `pick` alone cannot answer that, since it
-    /// returns `undefined` whenever no point is within its hit radius.
-    pub fn data_at(&self, px: f32, py: f32) -> Option<Box<[f64]>> {
-        let idx = self.scene.axes_at(px, py)?;
-        let axes = &self.scene.axes[idx];
-        let (lx, ly) = (px - axes.rect.x, py - axes.rect.y);
-        let (x, y) = axes.view.screen_to_data(lx, ly, axes.rect.viewport());
-        Some(Box::new([idx as f64, x as f64, y as f64]))
     }
 
     /// One axes' current view as `[x_min, x_max, y_min, y_max]`.

@@ -14,6 +14,7 @@ from ._artist import (
     point_colour_buffers,
     scatter_mapping,
     scatter_masked,
+    to_picker,
 )
 from ._data import (
     ORIGINS,
@@ -113,6 +114,7 @@ class Axes:
         vmin: float | None = None,
         vmax: float | None = None,
         masked: dict | None = None,
+        picker=None,
     ) -> ScatterArtist:
         """Draw points at `x`, `y` with the given pixel `size` and `color`.
 
@@ -125,6 +127,9 @@ class Axes:
         range of the values), and an `ax.colorbar` can show the scale. To
         colour just 3 or 4 points by value, pass a numpy array: a tuple of
         3 or 4 numbers is read as one RGB(A) colour.
+
+        `picker` makes the points hittable by mouse events (see
+        [`Figure.connect`][rustyplot.Figure.connect]): `True`, or a pixel tolerance.
 
         Each call *adds* a new scatter artist to this axes, as in matplotlib.
 
@@ -149,6 +154,7 @@ class Axes:
         colors, values = to_point_colors(chosen, xs.size)
         props = scatter_mapping({}, {"cmap": cmap, "vmin": vmin, "vmax": vmax}, values is not None)
         props["masked"] = scatter_masked({}, masked, values is not None)
+        props["picker"] = to_picker(picker)
         under = underlying(chosen)
         artist_id = self._figure._add_artist(
             self._index,
@@ -367,6 +373,7 @@ class Axes:
         xerr=None,
         yerr=None,
         errorbars: dict | None = None,
+        picker=None,
     ) -> LineArtist:
         """Draw a polyline through `x`, `y`.
 
@@ -408,6 +415,9 @@ class Axes:
         `errorbars` styles them (`cap=0` for none): `{"width": 1, "cap": 6, "color": ...}`, with
         `cap` the length of the end caps in pixels and the colour following
         the line unless given. `line=None` with errors draws bars alone.
+
+        `picker` makes the markers hittable by mouse events: `True`, or a
+        pixel tolerance. See [`Figure.connect`][rustyplot.Figure.connect].
         """
         xs = to_float32(x, "x")
         ys = to_float32(y, "y")
@@ -420,7 +430,7 @@ class Axes:
             if value is not None
             for side, data in zip(("lower", "upper"), to_errors(value, xs.size, f"{axis}err"))
         }
-        artist_id = self._add_line("plot", xs, ys, under, line, marker, color, masked, errors, errorbars)
+        artist_id = self._add_line("plot", xs, ys, under, line, marker, color, masked, errors, errorbars, picker)
         return LineArtist(self._figure, artist_id)
 
     def step(
@@ -455,7 +465,7 @@ class Axes:
         return StepArtist(self._figure, artist_id, xs, ys, under, where)
 
     def _add_line(
-        self, name: str, xs, ys, under, line, marker, color, masked, errors=None, errorbars=None
+        self, name: str, xs, ys, under, line, marker, color, masked, errors=None, errorbars=None, picker=None
     ) -> int:
         width, style, line_color = _parse_line(line)
         marker_style, marker_size = _parse_marker(marker)
@@ -469,6 +479,7 @@ class Axes:
                 "`marker={'style': 'o'}` or `yerr=...`."
             )
         mask_props = to_masked_line(masked)
+        picker_props = to_picker(picker)
         if (mask_props["style"] or mask_props["width"]) and not style:
             raise ValueError(NO_STROKE_FOR_MASKED_STYLE)
         chosen = line_color if line_color is not None else color
@@ -489,6 +500,7 @@ class Axes:
                 "marker_size": marker_size,
                 "masked": mask_props,
                 "errorbars": to_errorbars(errorbars),
+                "picker": picker_props,
             },
             {
                 "x": xs.tobytes(),

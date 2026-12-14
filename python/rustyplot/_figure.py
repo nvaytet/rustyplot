@@ -6,19 +6,22 @@ it is displayed, so `ax.scatter(...)` followed later by `fig` (the common
 pattern in a notebook cell) still shows the data. A custom `send()` message,
 by contrast, only reaches a browser-side model that already exists -- one
 sent before the widget has ever been displayed is silently dropped. Custom
-messages are used here only for the one thing that cannot happen before
-display anyway: click events.
+messages are used here only for the things that cannot happen before
+display anyway: mouse events and toolbar clicks.
 """
 
 from __future__ import annotations
 
+import itertools
 import pathlib
+import weakref
 from typing import Callable
 
 import anywidget
 import traitlets
 
 from ._axes import Axes
+from ._events import EVENT_NAMES, MouseEvent, event_from_message
 from ._toolbar import Toolbar, default_toolbar
 
 _STATIC = pathlib.Path(__file__).parent / "static"
@@ -95,6 +98,10 @@ class Figure(anywidget.AnyWidget):
     _toolbar = traitlets.Dict().tag(sync=True)
     _toolbar_mode = traitlets.Unicode("").tag(sync=True)
 
+    #: Names of the mouse events someone listens to, so the frontend sends
+    #: nothing otherwise. Written only by Python.
+    _events = traitlets.List(trait=traitlets.Unicode()).tag(sync=True)
+
     def __init__(self, nrows: int = 1, ncols: int = 1, **kwargs):
         if nrows < 1 or ncols < 1:
             raise ValueError(
@@ -119,7 +126,13 @@ class Figure(anywidget.AnyWidget):
         self._wasm_js, self._wasm_binary = _load_wasm()
         self._axes = tuple(Axes(self, i) for i in range(n))
         self._toolbar_api = Toolbar(self)
-        self._click_callbacks: list[Callable[[dict], None]] = []
+        self._listeners: dict[int, tuple[str, Callable[[MouseEvent], None]]] = {}
+        self._listener_ids = itertools.count(1)
+        # Handles by artist id, so a hit reported by id maps back to the very
+        # object the user holds. Weak, except for pickable artists (`_pinned`),
+        # which must stay reachable even if the user dropped the handle.
+        self._handles: weakref.WeakValueDictionary = weakref.WeakValueDictionary()
+        self._pinned: dict = {}
         self.on_msg(self._handle_frontend_msg)
 
     @property
@@ -197,6 +210,8 @@ class Figure(anywidget.AnyWidget):
     def _remove_artist(self, artist_id: int) -> None:
         self._artist_spec(artist_id)
         self._artists = [s for s in self._artists if s["id"] != artist_id]
+        self._handles.pop(artist_id, None)
+        self._pinned.pop(artist_id, None)
 
     def hold(self):
         """Batch every property write and artist change made inside the block
@@ -208,25 +223,60 @@ class Figure(anywidget.AnyWidget):
         """
         return self.hold_sync()
 
-    def on_click(self, callback: Callable[[dict], None]) -> Callable:
-        """Register `callback`, called with a dict describing each click.
+    def connect(self, name: str, callback: Callable[[MouseEvent], None]) -> int:
+        """Call `callback(event)` for each mouse event `name`; returns an id for `disconnect`.
 
-        The dict holds which axes was clicked (``axes``), the data coordinates
-        under the cursor (``x``, ``y``), and, when a point was hit, its
-        ``index`` and exact position.
+        Names: ``"press"`` and ``"release"`` (any button), and ``"click"``, a
+        release that stayed where it was pressed. The event is a
+        [`MouseEvent`][rustyplot.MouseEvent].
+
+        The left button belongs to the active toolbar tool (pan or zoom
+        box): while one is on, left presses, releases and clicks are not
+        reported, but the middle and right buttons still are, so you can
+        edit a plot while navigating it.
+
+        >>> def report(event):
+        ...     print(event.button, event.x, event.y, event.hits)
+        >>> cid = fig.connect("press", report)
+        >>> fig.disconnect(cid)
         """
-        self._click_callbacks.append(callback)
+        if name not in EVENT_NAMES:
+            raise ValueError(f"unknown event {name!r}; choose one of: {', '.join(map(repr, EVENT_NAMES))}.")
+        if not callable(callback):
+            raise TypeError(f"`callback` must be callable, got {type(callback).__name__}.")
+        cid = next(self._listener_ids)
+        self._listeners[cid] = (name, callback)
+        self._sync_events()
+        return cid
+
+    def disconnect(self, cid: int) -> None:
+        """Remove the callback registered as `cid` by `connect`."""
+        if self._listeners.pop(cid, None) is None:
+            raise KeyError(f"no callback with id {cid!r}; ids come from `fig.connect`.")
+        self._sync_events()
+
+    def on_click(self, callback: Callable[[MouseEvent], None]) -> Callable:
+        """Register `callback` for ``"click"`` events; usable as a decorator."""
+        self.connect("click", callback)
         return callback
 
+    def _sync_events(self) -> None:
+        names = sorted({name for name, _ in self._listeners.values()})
+        if names != list(self._events):
+            self._events = names
+
     def _handle_frontend_msg(self, _widget, content, _buffers) -> None:
-        if isinstance(content, dict) and content.get("type") == "toolbar":
+        if not isinstance(content, dict):
+            return
+        if content.get("type") == "toolbar":
             self._toolbar_api._clicked(content.get("id"))
-            return
-        if not isinstance(content, dict) or content.get("type") != "click":
-            return
-        event = {k: v for k, v in content.items() if k != "type"}
-        for callback in self._click_callbacks:
-            callback(event)
+        elif content.get("type") == "mouse":
+            event = event_from_message(self, content)
+            if event is None:
+                return
+            for name, callback in list(self._listeners.values()):
+                if name == event.name:
+                    callback(event)
 
 
 def subplots(nrows: int = 1, ncols: int = 1, **kwargs) -> tuple[Figure, "Axes | tuple[Axes, ...]"]:
@@ -239,18 +289,18 @@ def subplots(nrows: int = 1, ncols: int = 1, **kwargs) -> tuple[Figure, "Axes | 
     return fig, fig.axes
 
 
-def scatter(x, y, size: float = 6.0, color=None, **kwargs) -> Figure:
+def scatter(x, y, size: float = 6.0, color=None, picker=None, **kwargs) -> Figure:
     """Create a single-axes figure showing a scatter plot of `x` against `y`."""
     fig, ax = subplots(**kwargs)
-    ax.scatter(x, y, size=size, color=color)
+    ax.scatter(x, y, size=size, color=color, picker=picker)
     return fig
 
 
-def plot(x, y, line: dict | bool | None = True, marker: dict | None = None, color=None, **kwargs) -> Figure:
+def plot(x, y, line: dict | bool | None = True, marker: dict | None = None, color=None, picker=None, **kwargs) -> Figure:
     """Create a single-axes figure showing a line plot of `x` against `y`.
 
     See [`Axes.plot`][rustyplot.Axes.plot].
     """
     fig, ax = subplots(**kwargs)
-    ax.plot(x, y, line=line, marker=marker, color=color)
+    ax.plot(x, y, line=line, marker=marker, color=color, picker=picker)
     return fig

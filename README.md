@@ -220,16 +220,36 @@ with fig.hold():
     ax.xlim = (0, 10)
 ```
 
-### Clicks
+### Mouse events
 
 ```python
-@fig.on_click
 def report(event):
-    print(event["axes"], event["x"], event["y"], event.get("index"))
+    print(event.name, event.button, event.axes, event.x, event.y, event.hits)
+
+cid = fig.connect("press", report)   # "press", "release" or "click"
+fig.disconnect(cid)
 ```
 
-The event gives the axes clicked and the data coordinates under the cursor, plus the
-index of the nearest point when one was hit, plus `artist` (an id) for the artist it belongs to.
+The event is a frozen `MouseEvent`: the `axes` under the pointer (`None` in the margins),
+its data coordinates `x`, `y`, the pixel position `px`, `py`, the `button` (`"left"`,
+`"middle"`, `"right"`), `modifiers` (a set of `"shift"`, `"ctrl"`, `"alt"`, `"meta"`) and
+`clicks`. A double-click is a press with `clicks == 2`: every event fires at once, so
+single clicks never wait to see if a second follows.
+
+**Picking.** Give an artist a `picker` (`True`, or a tolerance in pixels) and every event
+carries `event.hits`, a tuple of `Hit(artist, index, x, y)` for the pickable artists under
+the pointer, topmost first, empty when nothing was hit. There is no separate pick event,
+so one press never fires twice.
+
+```python
+pts = ax.scatter(x, y, picker=True)
+fig.connect("click", lambda e: e.hits and print(e.hits[0].index))
+```
+
+**Toolbar tools.** The pan and zoom-box tools use the left button, so while one is active
+left presses, releases and clicks are not reported. The middle and right buttons still
+are, which lets you add or delete markers while navigating. The browser's context menu is
+suppressed over the plot while a `press`, `release` or `click` callback is connected.
 
 ## Layout
 

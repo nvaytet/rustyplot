@@ -168,7 +168,7 @@ def test_plot_appends_a_line_artist(data):
     assert spec["axes"] == 0
     assert f32(spec["buffers"]["x"]).tolist() == x.astype(np.float32).tolist()
     assert spec["props"] == {"width": 2.0, "style": "solid", "marker": "o", "marker_size": 6.0, "masked": NO_LINE_MASK,
-                             "errorbars": {"width": 1.0, "cap": 6.0, "color": []}}
+                             "errorbars": {"width": 1.0, "cap": 6.0, "color": []}, "picker": None}
 
 
 def test_repeated_plot_calls_accumulate_lines(data):
@@ -296,14 +296,92 @@ def test_module_level_plot_creates_a_single_axes_figure(data):
     assert len(artists(fig, "line")) == 1
 
 
-def test_click_callbacks_receive_the_event(data):
+def mouse(name="click", **kw):
+    return {
+        "type": "mouse", "name": name, "axes": 0, "x": 1.5, "y": -2.0, "px": 10.0, "py": 20.0,
+        "button": "left", "modifiers": [], "clicks": 1, "hits": [], **kw,
+    }
+
+
+def test_click_callbacks_receive_a_mouse_event(data):
     fig, ax = rp.subplots()
     seen = []
     fig.on_click(seen.append)
-    fig._handle_frontend_msg(
-        fig, {"type": "click", "axes": 0, "x": 1.5, "y": -2.0, "index": 7}, []
-    )
-    assert seen == [{"axes": 0, "x": 1.5, "y": -2.0, "index": 7}]
+    fig._handle_frontend_msg(fig, mouse(modifiers=["shift"], button="right"), [])
+    (event,) = seen
+    assert isinstance(event, rp.MouseEvent)
+    assert event.axes is ax and (event.x, event.y) == (1.5, -2.0)
+    assert event.button == "right" and event.modifiers == frozenset({"shift"})
+    assert event.hits == ()
+
+
+def test_margin_events_have_no_axes(data):
+    fig, ax = rp.subplots()
+    seen = []
+    fig.connect("press", seen.append)
+    fig._handle_frontend_msg(fig, mouse("press", axes=None, x=None, y=None), [])
+    assert seen[0].axes is None and seen[0].x is None
+
+
+def test_connect_filters_by_name_and_disconnect_stops_delivery(data):
+    fig, ax = rp.subplots()
+    seen = []
+    cid = fig.connect("press", seen.append)
+    assert list(fig._events) == ["press"]
+    fig._handle_frontend_msg(fig, mouse("release"), [])
+    assert seen == []
+    fig._handle_frontend_msg(fig, mouse("press"), [])
+    assert len(seen) == 1
+    fig.disconnect(cid)
+    assert list(fig._events) == []
+    fig._handle_frontend_msg(fig, mouse("press"), [])
+    assert len(seen) == 1
+    with pytest.raises(KeyError, match="fig.connect"):
+        fig.disconnect(cid)
+
+
+def test_connect_rejects_unknown_events(data):
+    fig, ax = rp.subplots()
+    with pytest.raises(ValueError, match="'press'.*'release'.*'click'"):
+        fig.connect("hover", print)
+
+
+def test_hits_resolve_to_handles_and_stale_ones_are_dropped(data):
+    fig, ax = rp.subplots()
+    pts = ax.scatter(*data, picker=True)
+    seen = []
+    fig.connect("press", seen.append)
+    hit = {"artist": pts._id, "index": 3, "x": 0.5, "y": 0.25}
+    ghost = {"artist": 999, "index": 0, "x": 0.0, "y": 0.0}
+    fig._handle_frontend_msg(fig, mouse("press", hits=[hit, ghost]), [])
+    (h,) = seen[0].hits
+    assert h.artist is pts and h.index == 3 and (h.x, h.y) == (0.5, 0.25)
+
+
+def test_a_pickable_artist_is_found_without_keeping_its_handle(data):
+    import gc
+
+    fig, ax = rp.subplots()
+    ax.scatter(*data, picker=True)
+    ax.scatter(*data)
+    gc.collect()
+    assert len(fig._handles) == 1
+
+
+def test_picker_property_round_trips_and_validates(data):
+    fig, ax = rp.subplots()
+    line = ax.plot(*data, marker={"style": "o"})
+    assert line.picker is None
+    line.picker = True
+    assert line.picker is True and line._spec()["props"]["picker"] == {"radius": None}
+    line.picker = 12
+    assert line.picker == 12.0
+    line.picker = None
+    assert line.picker is None
+    with pytest.raises(ValueError, match="tolerance in pixels"):
+        line.picker = -1
+    with pytest.raises(ValueError, match="tolerance in pixels"):
+        ax.scatter(*data, picker="yes")
 
 
 def test_unrelated_messages_are_ignored(data):
@@ -822,7 +900,7 @@ def test_scatter_colour_by_value_sends_values_not_colours():
     pts = ax.scatter([0, 1, 2, 3], [0, 1, 2, 3], color=v, cmap="magma", vmin=0)
     (spec,) = artists(fig, "scatter")
     assert set(spec["buffers"]) == {"x", "y", "size", "values"}
-    assert spec["props"] == {"cmap": "magma", "vmin": 0.0, "vmax": None, "masked": NO_FIELD_MASK}
+    assert spec["props"] == {"cmap": "magma", "vmin": 0.0, "vmax": None, "masked": NO_FIELD_MASK, "picker": None}
     assert np.array_equal(pts.color, v) and (pts.cmap, pts.vmin) == ("magma", 0.0)
     # Changing the mapping alone does not touch the data.
     pts.vmax = 7

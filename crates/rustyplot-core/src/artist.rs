@@ -95,6 +95,15 @@ impl Artist {
         }
     }
 
+    /// Radius in pixels of the largest marker drawn, 0 if there are none.
+    pub fn marker_radius(&self) -> f32 {
+        match self {
+            Self::Scatter(s) => s.size.iter().copied().filter(|v| v.is_finite()).fold(0.0, f32::max) / 2.0,
+            Self::Line(l) => l.marker.map_or(0.0, |m| m.size / 2.0),
+            Self::Image(_) | Self::Heatmap(_) => 0.0,
+        }
+    }
+
     /// Data position of point `index`, if this artist has points.
     pub fn point(&self, index: usize) -> Option<(f32, f32)> {
         let (xs, ys) = match self {
