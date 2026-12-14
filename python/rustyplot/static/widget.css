@@ -96,6 +96,7 @@
     height: 100%;
     touch-action: none;
     cursor: crosshair;
+    outline: none;
 }
 
 .rustyplot-error {

@@ -298,7 +298,7 @@ def test_module_level_plot_creates_a_single_axes_figure(data):
 
 def mouse(name="click", **kw):
     return {
-        "type": "mouse", "name": name, "axes": 0, "x": 1.5, "y": -2.0, "px": 10.0, "py": 20.0,
+        "type": "event", "name": name, "axes": 0, "x": 1.5, "y": -2.0, "px": 10.0, "py": 20.0,
         "button": "left", "modifiers": [], "clicks": 1, "hits": [], **kw,
     }
 
@@ -309,10 +309,24 @@ def test_click_callbacks_receive_a_mouse_event(data):
     fig.on_click(seen.append)
     fig._handle_frontend_msg(fig, mouse(modifiers=["shift"], button="right"), [])
     (event,) = seen
-    assert isinstance(event, rp.MouseEvent)
+    assert isinstance(event, rp.Event)
     assert event.axes is ax and (event.x, event.y) == (1.5, -2.0)
     assert event.button == "right" and event.modifiers == frozenset({"shift"})
     assert event.hits == ()
+
+
+def test_key_events_carry_the_key_and_the_hits_under_the_pointer(data):
+    fig, ax = rp.subplots()
+    pts = ax.scatter(*data, picker=True)
+    seen = []
+    cid = fig.connect("key_press", seen.append)
+    hit = {"artist": pts._id, "index": 2, "x": 1.0, "y": 2.0}
+    fig._handle_frontend_msg(fig, mouse("key_press", key="d", button=None, clicks=0, hits=[hit]), [])
+    (event,) = seen
+    assert event.key == "d" and event.button is None and event.axes is ax
+    assert event.hits[0].artist is pts and event.hits[0].index == 2
+    assert fig._events == ["key_press"]
+    fig.disconnect(cid)
 
 
 def test_margin_events_have_no_axes(data):

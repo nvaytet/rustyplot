@@ -33,9 +33,9 @@ fn pointer_input(px: f32, py: f32, button: u8, modifiers: u8, time_ms: f64) -> O
 /// Most events held for `next_event` before the oldest are dropped.
 const MAX_QUEUED_EVENTS: usize = 4096;
 /// Subscription bits of press, release and click.
-const BUTTON_MASK: u8 = 0b111;
+const BUTTON_MASK: u16 = 0b111;
 /// Subscription bits of move, enter and leave.
-const HOVER_MASK: u8 = 0b111000;
+const HOVER_MASK: u16 = 0b111000;
 
 fn kind_code(kind: EventKind) -> u8 {
     match kind {
@@ -46,6 +46,8 @@ fn kind_code(kind: EventKind) -> u8 {
         EventKind::Enter => 4,
         EventKind::Leave => 5,
         EventKind::Scroll => 6,
+        EventKind::KeyPress => 7,
+        EventKind::KeyRelease => 8,
     }
 }
 
@@ -73,6 +75,9 @@ fn encode_event(e: &PointerEvent) -> Vec<f64> {
     for h in &e.hits {
         v.extend([h.artist.0 as f64, h.index as f64, h.x as f64, h.y as f64]);
     }
+    if let Some(key) = &e.key {
+        v.extend(key.encode_utf16().map(f64::from));
+    }
     v
 }
 
@@ -83,7 +88,7 @@ pub struct Plot {
     interaction: Interaction,
     events: VecDeque<Vec<f64>>,
     /// Bit per event kind code (press 0 ... leave 5) someone listens to.
-    subscribed: u8,
+    subscribed: u16,
     revision: u64,
 }
 
@@ -704,6 +709,18 @@ impl Plot {
         }
     }
 
+    /// A key went down (`pressed`) or up, with the pointer's last position;
+    /// `inside` says whether it is over the canvas. Queued like the pointer
+    /// events, and does nothing unless a key event is subscribed.
+    pub fn key(&mut self, pressed: bool, key: &str, px: f32, py: f32, inside: bool, modifiers: u8) {
+        let kind = if pressed { EventKind::KeyPress } else { EventKind::KeyRelease };
+        if self.subscribed & (1 << kind_code(kind)) == 0 {
+            return;
+        }
+        let e = self.interaction.key(pressed, key.to_owned(), px, py, inside, Modifiers(modifiers), &self.scene);
+        self.queue(&e);
+    }
+
     /// The pointer left the canvas.
     pub fn pointer_leave(&mut self, px: f32, py: f32, modifiers: u8) {
         if let Some(e) = self.interaction.leave_canvas(px, py, Modifiers(modifiers), &self.scene) {
@@ -712,8 +729,9 @@ impl Plot {
     }
 
     /// Declare which events to queue: bit `n` for kind code `n` (press 0,
-    /// release 1, click 2, move 3, enter 4, leave 5, scroll 6).
-    pub fn set_subscriptions(&mut self, mask: u8) {
+    /// release 1, click 2, move 3, enter 4, leave 5, scroll 6, key press 7,
+    /// key release 8).
+    pub fn set_subscriptions(&mut self, mask: u16) {
         self.subscribed = mask;
         if mask & BUTTON_MASK == 0 {
             self.interaction.clear_gesture();
@@ -728,8 +746,9 @@ impl Plot {
 
     /// Pops the oldest queued pointer event, flat-encoded as
     /// `[kind, axes, x, y, px, py, button, modifiers, clicks, n_hits,
-    /// scroll_x, scroll_y, (artist, index, x, y) * n_hits]` with kind 0 press,
-    /// 1 release, 2 click, 3 move, 4 enter, 5 leave, 6 scroll;
+    /// scroll_x, scroll_y, (artist, index, x, y) * n_hits, key...]` with kind
+    /// 0 press, 1 release, 2 click, 3 move, 4 enter, 5 leave, 6 scroll, 7 key
+    /// press, 8 key release; a key is its UTF-16 code units;
     /// `axes` -1 and `x`/`y` NaN outside every axes.
     pub fn next_event(&mut self) -> Option<Box<[f64]>> {
         self.events.pop_front().map(Vec::into_boxed_slice)

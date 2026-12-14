@@ -50,7 +50,7 @@ pub enum EventKind {
     Release,
     /// A release that follows its press without moving beyond the click slop.
     Click,
-    /// The pointer moved. Carries no button, click count or hits.
+    /// The pointer moved. Carries no button or click count.
     Move,
     /// The pointer entered an axes.
     Enter,
@@ -59,6 +59,9 @@ pub enum EventKind {
     Leave,
     /// The wheel or trackpad scrolled; see [`PointerEvent::scroll`].
     Scroll,
+    /// A key went down; see [`PointerEvent::key`].
+    KeyPress,
+    KeyRelease,
 }
 
 /// One pickable point under the pointer.
@@ -90,6 +93,9 @@ pub struct PointerEvent {
     /// `(dx, dy)` of a scroll in pixels, browser convention: positive `dy`
     /// scrolls down (and zooms out, in a tool). `(0, 0)` for other events.
     pub scroll: (f32, f32),
+    /// The key of a `KeyPress`/`KeyRelease`, as the frontend names it (the
+    /// DOM's `KeyboardEvent.key`); `None` for pointer events.
+    pub key: Option<String>,
 }
 
 /// Presses closer together than this in time and space continue a multi-click.
@@ -358,7 +364,7 @@ impl Interaction {
             let ax = &scene.axes[a];
             ax.view.screen_to_data(px - ax.rect.x, py - ax.rect.y, ax.rect.viewport())
         });
-        PointerEvent { kind, axes, data, px, py, button, modifiers, clicks, hits, scroll: (0.0, 0.0) }
+        PointerEvent { kind, axes, data, px, py, button, modifiers, clicks, hits, scroll: (0.0, 0.0), key: None }
     }
 
     /// The pointer is at `(px, py)` with no tool dragging: reports leaving
@@ -370,19 +376,20 @@ impl Interaction {
             return Vec::new();
         }
         let now = scene.axes_at(px, py);
+        let hits = now.map_or_else(Vec::new, |a| self.hits(a, px, py, scene));
         let mut events = Vec::new();
-        let mut push = |kind, axes| {
-            events.push(Self::build(kind, axes, px, py, None, modifiers, 0, Vec::new(), scene));
+        let mut push = |kind, axes, hits| {
+            events.push(Self::build(kind, axes, px, py, None, modifiers, 0, hits, scene));
         };
         if self.hover != now {
             if let Some(old) = self.hover {
-                push(EventKind::Leave, Some(old));
+                push(EventKind::Leave, Some(old), Vec::new());
             }
             if now.is_some() {
-                push(EventKind::Enter, now);
+                push(EventKind::Enter, now, hits.clone());
             }
         }
-        push(EventKind::Move, now);
+        push(EventKind::Move, now, hits);
         self.hover = now;
         events
     }
@@ -410,6 +417,28 @@ impl Interaction {
         let mut e = Self::build(EventKind::Scroll, axes, px, py, None, modifiers, 0, Vec::new(), scene);
         e.scroll = (dx, dy);
         (false, Some(e))
+    }
+
+    /// A key went down or up. The event carries the pointer's last position
+    /// and what is under it, so a key can act on the hovered artist; with the
+    /// pointer outside the canvas (`inside` false) there is no axes or hit.
+    #[allow(clippy::too_many_arguments)]
+    pub fn key(
+        &self,
+        pressed: bool,
+        key: String,
+        px: f32,
+        py: f32,
+        inside: bool,
+        modifiers: Modifiers,
+        scene: &Scene,
+    ) -> PointerEvent {
+        let kind = if pressed { EventKind::KeyPress } else { EventKind::KeyRelease };
+        let axes = if inside { scene.axes_at(px, py) } else { None };
+        let hits = axes.map_or_else(Vec::new, |a| self.hits(a, px, py, scene));
+        let mut e = Self::build(kind, axes, px, py, None, modifiers, 0, hits, scene);
+        e.key = Some(key);
+        e
     }
 
     /// Forget the button gesture being tracked, without touching a tool's
@@ -1108,5 +1137,31 @@ mod tests {
         i.press(input(50.0, 50.0, Button::Left, 2.0), &s);
         i.clear_gesture();
         assert!(i.is_dragging());
+    }
+
+    #[test]
+    fn hover_reports_hits_on_move_and_enter_but_not_leave() {
+        let mut i = interaction();
+        let (s, id) = pickable_scene();
+        let first = i.hover(50.0, 50.0, Modifiers::default(), &s);
+        let kinds: Vec<_> = first.iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, [EventKind::Enter, EventKind::Move]);
+        for e in &first {
+            assert_eq!(e.hits.first().map(|h| h.artist), Some(id));
+        }
+        let leave = i.leave_canvas(50.0, 50.0, Modifiers::default(), &s).unwrap();
+        assert!(leave.hits.is_empty());
+    }
+
+    #[test]
+    fn a_key_carries_the_pointer_position_and_hits() {
+        let i = interaction();
+        let (s, id) = pickable_scene();
+        let e = i.key(true, "d".into(), 50.0, 50.0, true, Modifiers::default(), &s);
+        assert_eq!((e.kind, e.key.as_deref(), e.axes), (EventKind::KeyPress, Some("d"), Some(0)));
+        assert_eq!(e.hits.first().map(|h| h.artist), Some(id));
+        let away = i.key(false, "d".into(), 50.0, 50.0, false, Modifiers::default(), &s);
+        assert_eq!((away.kind, away.axes), (EventKind::KeyRelease, None));
+        assert!(away.hits.is_empty() && away.data.is_none());
     }
 }

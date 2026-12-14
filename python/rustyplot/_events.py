@@ -1,4 +1,4 @@
-"""Mouse events delivered to `fig.connect` callbacks."""
+"""Mouse and keyboard events delivered to `fig.connect` callbacks."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 #: Event names accepted by `Figure.connect`.
-EVENT_NAMES = ("press", "release", "click", "move", "enter", "leave", "scroll")
+EVENT_NAMES = ("press", "release", "click", "move", "enter", "leave", "scroll", "key_press", "key_release")
 
 
 class Hit(NamedTuple):
@@ -19,8 +19,8 @@ class Hit(NamedTuple):
 
 
 @dataclass(frozen=True, slots=True)
-class MouseEvent:
-    """What a mouse callback receives.
+class Event:
+    """What an event callback receives.
 
     `axes` is the [`Axes`][rustyplot.Axes] under the pointer, or `None` in the
     figure margins, and `x`, `y` are the data coordinates there (`None` when
@@ -33,7 +33,14 @@ class MouseEvent:
     their `button` is `None`, `clicks` is 0 and `hits` is empty. A ``"leave"``
     names the axes that was left, with `x`, `y` where the pointer is now in
     that axes' coordinates (outside its limits). `hits` holds the artists with a `picker` under the
-    pointer, topmost first; it is empty when nothing was hit.
+    pointer, topmost first; it is empty when nothing was hit. ``"move"`` and
+    ``"enter"`` report hits too.
+
+    ``"key_press"`` and ``"key_release"`` set `key` to the browser's name for it
+    (``"d"``, ``"D"`` with shift held, ``"Escape"``, ``"ArrowLeft"``), and
+    otherwise have `key` `None`. They carry the pointer's last position, and
+    `axes`, `x`, `y` and `hits` as if it were there; with the pointer outside
+    the plot `axes` is `None`. `button` is `None` and `clicks` is 0.
     """
 
     name: str
@@ -48,9 +55,10 @@ class MouseEvent:
     hits: tuple
     dx: float = 0.0
     dy: float = 0.0
+    key: str | None = None
 
 
-def event_from_message(figure, content: dict) -> MouseEvent | None:
+def event_from_message(figure, content: dict) -> Event | None:
     """Build an event from the frontend's message, or `None` if it is stale
     (an axes or artist that no longer exists)."""
     index = content.get("axes")
@@ -64,7 +72,7 @@ def event_from_message(figure, content: dict) -> MouseEvent | None:
         artist = figure._handles.get(h["artist"])
         if artist is not None:
             hits.append(Hit(artist, int(h["index"]), h["x"], h["y"]))
-    return MouseEvent(
+    return Event(
         name=content["name"],
         axes=axes,
         x=content.get("x"),
@@ -77,4 +85,5 @@ def event_from_message(figure, content: dict) -> MouseEvent | None:
         hits=tuple(hits),
         dx=content.get("dx", 0.0),
         dy=content.get("dy", 0.0),
+        key=content.get("key"),
     )

@@ -21,7 +21,7 @@ import anywidget
 import traitlets
 
 from ._axes import Axes
-from ._events import EVENT_NAMES, MouseEvent, event_from_message
+from ._events import EVENT_NAMES, Event, event_from_message
 from ._toolbar import Toolbar, default_toolbar
 
 _STATIC = pathlib.Path(__file__).parent / "static"
@@ -126,7 +126,7 @@ class Figure(anywidget.AnyWidget):
         self._wasm_js, self._wasm_binary = _load_wasm()
         self._axes = tuple(Axes(self, i) for i in range(n))
         self._toolbar_api = Toolbar(self)
-        self._listeners: dict[int, tuple[str, Callable[[MouseEvent], None]]] = {}
+        self._listeners: dict[int, tuple[str, Callable[[Event], None]]] = {}
         self._listener_ids = itertools.count(1)
         # Handles by artist id, so a hit reported by id maps back to the very
         # object the user holds. Weak, except for pickable artists (`_pinned`),
@@ -223,16 +223,20 @@ class Figure(anywidget.AnyWidget):
         """
         return self.hold_sync()
 
-    def connect(self, name: str, callback: Callable[[MouseEvent], None]) -> int:
-        """Call `callback(event)` for each mouse event `name`; returns an id for `disconnect`.
+    def connect(self, name: str, callback: Callable[[Event], None]) -> int:
+        """Call `callback(event)` for each event `name`; returns an id for `disconnect`.
 
         Names: ``"press"`` and ``"release"`` (any button), ``"click"``, a
         release that stayed where it was pressed, ``"move"`` (at most once per
         animation frame), and ``"enter"`` and ``"leave"`` for the pointer
         crossing into or out of an axes, and ``"scroll"`` for the wheel or a
         trackpad (see `dx`, `dy`). Connecting ``"scroll"`` stops the page
-        scrolling while the pointer is over the plot. The event is a
-        [`MouseEvent`][rustyplot.MouseEvent].
+        scrolling while the pointer is over the plot. ``"key_press"`` and
+        ``"key_release"`` report the keyboard while the plot has focus (click
+        it first), with the pointer's position and `hits`, so a key can act
+        on the artist under the pointer. Holding a key down reports it once.
+        The event is an
+        [`Event`][rustyplot.Event].
 
         The left button belongs to the active toolbar tool (pan or zoom
         box): while one is on, left presses, releases and clicks are not
@@ -260,7 +264,7 @@ class Figure(anywidget.AnyWidget):
             raise KeyError(f"no callback with id {cid!r}; ids come from `fig.connect`.")
         self._sync_events()
 
-    def on_click(self, callback: Callable[[MouseEvent], None]) -> Callable:
+    def on_click(self, callback: Callable[[Event], None]) -> Callable:
         """Register `callback` for ``"click"`` events; usable as a decorator."""
         self.connect("click", callback)
         return callback
@@ -275,7 +279,7 @@ class Figure(anywidget.AnyWidget):
             return
         if content.get("type") == "toolbar":
             self._toolbar_api._clicked(content.get("id"))
-        elif content.get("type") == "mouse":
+        elif content.get("type") == "event":
             event = event_from_message(self, content)
             if event is None:
                 return

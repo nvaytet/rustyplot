@@ -83,6 +83,12 @@ async function render({ model, el }) {
 
     const canvas = document.createElement("canvas");
     canvas.className = "rustyplot-canvas";
+    // Focusable, so a click gives it the keyboard; the attributes tell
+    // JupyterLab not to treat keys typed here as notebook shortcuts (such as
+    // "d d" deleting the cell).
+    canvas.tabIndex = 0;
+    canvas.setAttribute("data-lm-suppress-shortcuts", "true");
+    canvas.setAttribute("data-jp-suppress-shortcuts", "true");
     container.appendChild(canvas);
     body.appendChild(toolbar);
     body.appendChild(container);
@@ -520,7 +526,7 @@ async function render({ model, el }) {
     model.on("msg:custom", onMessage);
 
     const BUTTON_NAMES = ["left", "middle", "right"];
-    const EVENT_KINDS = ["press", "release", "click", "move", "enter", "leave", "scroll"];
+    const EVENT_KINDS = ["press", "release", "click", "move", "enter", "leave", "scroll", "key_press", "key_release"];
     const MODIFIER_BITS = [
         [1, "shift"],
         [2, "ctrl"],
@@ -546,9 +552,14 @@ async function render({ model, el }) {
         hoverFrame = 0;
         pendingHover = null;
     };
+    // The pointer's last position is only tracked for key events, which
+    // report what is under it.
+    let keysWanted = false;
+    const pointer = { px: 0, py: 0, inside: false };
     const updateHoverWanted = () => {
         const wanted = model.get("_events");
         hoverWanted = ["move", "enter", "leave"].some((n) => wanted.includes(n));
+        keysWanted = ["key_press", "key_release"].some((n) => wanted.includes(n));
         if (!hoverWanted) dropPendingHover();
     };
     updateHoverWanted();
@@ -582,8 +593,9 @@ async function render({ model, el }) {
                 const [artist, index, x, y] = e.slice(12 + 4 * i, 16 + 4 * i);
                 hits.push({ artist, index, x, y });
             }
+            const key = name.startsWith("key_") ? String.fromCharCode(...e.slice(12 + 4 * e[9])) : null;
             model.send({
-                type: "mouse",
+                type: "event",
                 name,
                 axes: e[1] < 0 ? null : e[1],
                 x: Number.isNaN(e[2]) ? null : e[2],
@@ -596,6 +608,7 @@ async function render({ model, el }) {
                 clicks: e[8],
                 dx: e[10],
                 dy: e[11],
+                key,
                 hits,
             });
         }
@@ -611,9 +624,28 @@ async function render({ model, el }) {
     const onPointerMove = (event) => {
         if (plot.pointer_move(...toPixels(event))) requestDraw();
         if (hoverWanted) queueHover(event);
+        if (keysWanted) {
+            [pointer.px, pointer.py] = toPixels(event);
+            pointer.inside = true;
+        }
     };
 
+    const onKey = (pressed) => (event) => {
+        if (!keysWanted || event.repeat) return;
+        plot.key(pressed, event.key, pointer.px, pointer.py, pointer.inside, modifierBits(event));
+        drainEvents();
+        // Keep the page from acting on keys the plot took (space and the
+        // arrows scroll it), but leave browser and notebook shortcuts alone.
+        if (!event.ctrlKey && !event.metaKey && event.key !== "Tab") {
+            event.preventDefault();
+        }
+        event.stopPropagation();
+    };
+    const onKeyDown = onKey(true);
+    const onKeyUp = onKey(false);
+
     const onPointerLeave = (event) => {
+        pointer.inside = false;
         if (!hoverWanted) return;
         flushHover();
         plot.pointer_leave(...toPixels(event), modifierBits(event));
@@ -686,6 +718,8 @@ async function render({ model, el }) {
     canvas.addEventListener("pointercancel", onPointerCancel);
     canvas.addEventListener("pointerleave", onPointerLeave);
     canvas.addEventListener("contextmenu", onContextMenu);
+    canvas.addEventListener("keydown", onKeyDown);
+    canvas.addEventListener("keyup", onKeyUp);
     canvas.addEventListener("wheel", onWheel, { passive: false });
 
     const observer = new ResizeObserver(() => {
@@ -740,6 +774,8 @@ async function render({ model, el }) {
         canvas.removeEventListener("pointerleave", onPointerLeave);
         cancelAnimationFrame(hoverFrame);
         canvas.removeEventListener("contextmenu", onContextMenu);
+        canvas.removeEventListener("keydown", onKeyDown);
+        canvas.removeEventListener("keyup", onKeyUp);
         canvas.removeEventListener("wheel", onWheel);
         model.off("change:_artists", onArtistsChange);
         model.off("change:titles", onLabelsChange);

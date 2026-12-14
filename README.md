@@ -226,15 +226,21 @@ with fig.hold():
 def report(event):
     print(event.name, event.button, event.axes, event.x, event.y, event.hits)
 
-cid = fig.connect("press", report)   # "press", "release", "click", "move", "enter", "leave", "scroll"
+cid = fig.connect("press", report)   # "press", "release", "click", "move", "enter", "leave", "scroll",
+                                     # "key_press", "key_release"
 fig.disconnect(cid)
 ```
 
-The event is a frozen `MouseEvent`: the `axes` under the pointer (`None` in the margins),
+The event is a frozen `Event`: the `axes` under the pointer (`None` in the margins),
 its data coordinates `x`, `y`, the pixel position `px`, `py`, the `button` (`"left"`,
 `"middle"`, `"right"`), `modifiers` (a set of `"shift"`, `"ctrl"`, `"alt"`, `"meta"`) and
 `clicks`. A double-click is a press with `clicks == 2`: every event fires at once, so
 single clicks never wait to see if a second follows.
+
+**Keys.** `"key_press"` and `"key_release"` fire while the plot has focus (click it first)
+and set `event.key` (`"d"`, `"Escape"`, ...). They carry the pointer's last position and
+its `hits`, so a key can act on the artist under the pointer. Move and enter events carry
+`hits` too.
 
 **Picking.** Give an artist a `picker` (`True`, or a tolerance in pixels) and every event
 carries `event.hits`, a tuple of `Hit(artist, index, x, y)` for the pickable artists under
