@@ -356,6 +356,16 @@ def test_hover_events_are_connectable_and_carry_no_button(data):
     assert seen[0].name == "enter" and seen[0].button is None and seen[0].clicks == 0
 
 
+def test_scroll_events_carry_the_wheel_delta(data):
+    fig, ax = rp.subplots()
+    seen = []
+    fig.connect("scroll", seen.append)
+    fig._handle_frontend_msg(fig, mouse("scroll", button=None, clicks=0, dx=1.5, dy=-40.0), [])
+    assert (seen[0].dx, seen[0].dy) == (1.5, -40.0)
+    fig._handle_frontend_msg(fig, mouse("press"), [])
+    assert len(seen) == 1
+
+
 def test_hits_resolve_to_handles_and_stale_ones_are_dropped(data):
     fig, ax = rp.subplots()
     pts = ax.scatter(*data, picker=True)

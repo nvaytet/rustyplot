@@ -229,12 +229,15 @@ class Figure(anywidget.AnyWidget):
         Names: ``"press"`` and ``"release"`` (any button), ``"click"``, a
         release that stayed where it was pressed, ``"move"`` (at most once per
         animation frame), and ``"enter"`` and ``"leave"`` for the pointer
-        crossing into or out of an axes. The event is a
+        crossing into or out of an axes, and ``"scroll"`` for the wheel or a
+        trackpad (see `dx`, `dy`). Connecting ``"scroll"`` stops the page
+        scrolling while the pointer is over the plot. The event is a
         [`MouseEvent`][rustyplot.MouseEvent].
 
         The left button belongs to the active toolbar tool (pan or zoom
         box): while one is on, left presses, releases and clicks are not
-        reported, nor are moves during its drag, but the middle and right
+        reported, nor are moves during its drag, nor the wheel over an axes
+        while the pan/zoom tool is on (it zooms), but the middle and right
         buttons still are, so you can edit a plot while navigating it.
 
         >>> def report(event):

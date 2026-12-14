@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 #: Event names accepted by `Figure.connect`.
-EVENT_NAMES = ("press", "release", "click", "move", "enter", "leave")
+EVENT_NAMES = ("press", "release", "click", "move", "enter", "leave", "scroll")
 
 
 class Hit(NamedTuple):
@@ -27,7 +27,9 @@ class MouseEvent:
     `axes` is). `px`, `py` are pixels from the figure's top-left corner.
     `clicks` counts quick repeated presses: 2 on the second press of a
     double-click, so a double-click is a press with `clicks == 2` and needs no
-    event of its own. ``"move"``, ``"enter"`` and ``"leave"`` involve no button, so
+    event of its own. A ``"scroll"`` carries the wheel's movement in `dx`, `dy`
+    (pixels; positive `dy` is scrolling down, away from you, as in browsers),
+    and is 0 for every other event. ``"move"``, ``"enter"`` and ``"leave"`` involve no button, so
     their `button` is `None`, `clicks` is 0 and `hits` is empty. A ``"leave"``
     names the axes that was left, with `x`, `y` where the pointer is now in
     that axes' coordinates (outside its limits). `hits` holds the artists with a `picker` under the
@@ -44,6 +46,8 @@ class MouseEvent:
     modifiers: frozenset
     clicks: int
     hits: tuple
+    dx: float = 0.0
+    dy: float = 0.0
 
 
 def event_from_message(figure, content: dict) -> MouseEvent | None:
@@ -71,4 +75,6 @@ def event_from_message(figure, content: dict) -> MouseEvent | None:
         modifiers=frozenset(content.get("modifiers", ())),
         clicks=int(content.get("clicks", 1)),
         hits=tuple(hits),
+        dx=content.get("dx", 0.0),
+        dy=content.get("dy", 0.0),
     )

@@ -57,6 +57,8 @@ pub enum EventKind {
     /// The pointer left an axes; `axes` names the one it left, and the data
     /// coordinates are where the pointer is now, in that axes' view.
     Leave,
+    /// The wheel or trackpad scrolled; see [`PointerEvent::scroll`].
+    Scroll,
 }
 
 /// One pickable point under the pointer.
@@ -85,6 +87,9 @@ pub struct PointerEvent {
     pub clicks: u32,
     /// Pickable artists under the pointer, topmost first.
     pub hits: Vec<EventHit>,
+    /// `(dx, dy)` of a scroll in pixels, browser convention: positive `dy`
+    /// scrolls down (and zooms out, in a tool). `(0, 0)` for other events.
+    pub scroll: (f32, f32),
 }
 
 /// Presses closer together than this in time and space continue a multi-click.
@@ -353,7 +358,7 @@ impl Interaction {
             let ax = &scene.axes[a];
             ax.view.screen_to_data(px - ax.rect.x, py - ax.rect.y, ax.rect.viewport())
         });
-        PointerEvent { kind, axes, data, px, py, button, modifiers, clicks, hits }
+        PointerEvent { kind, axes, data, px, py, button, modifiers, clicks, hits, scroll: (0.0, 0.0) }
     }
 
     /// The pointer is at `(px, py)` with no tool dragging: reports leaving
@@ -380,6 +385,31 @@ impl Interaction {
         push(EventKind::Move, now);
         self.hover = now;
         events
+    }
+
+    /// The wheel scrolled by `(dx, dy)` pixels at `(px, py)`. Returns whether
+    /// the active pan/zoom tool claimed it by zooming (the view changed, and
+    /// there is no event), else the event if `want_event`. A tool claims the
+    /// wheel only over an axes, and box zoom does not claim it at all.
+    pub fn scroll(
+        &mut self,
+        px: f32,
+        py: f32,
+        (dx, dy): (f32, f32),
+        modifiers: Modifiers,
+        want_event: bool,
+        scene: &mut Scene,
+    ) -> (bool, Option<PointerEvent>) {
+        if self.wheel(px, py, dy, scene) {
+            return (true, None);
+        }
+        if !want_event {
+            return (false, None);
+        }
+        let axes = scene.axes_at(px, py);
+        let mut e = Self::build(EventKind::Scroll, axes, px, py, None, modifiers, 0, Vec::new(), scene);
+        e.scroll = (dx, dy);
+        (false, Some(e))
     }
 
     /// The pointer left the canvas altogether.
@@ -1012,5 +1042,42 @@ mod tests {
         let e = i.leave_canvas(-5.0, 50.0, Modifiers::default(), &s).unwrap();
         assert_eq!((e.kind, e.axes), (EventKind::Leave, Some(0)));
         assert!(i.leave_canvas(-5.0, 50.0, Modifiers::default(), &s).is_none());
+    }
+
+    #[test]
+    fn pan_zoom_claims_the_wheel_over_axes_only() {
+        let mut i = interaction();
+        i.set_mode(Some(InteractionMode::PanZoom));
+        let mut s = scene();
+        let before = s.primary().view;
+        let (claimed, e) = i.scroll(50.0, 50.0, (0.0, 100.0), Modifiers::default(), true, &mut s);
+        assert!(claimed && e.is_none());
+        assert_ne!(s.primary().view, before);
+        let (claimed, e) = i.scroll(500.0, 500.0, (0.0, 100.0), Modifiers::default(), true, &mut s);
+        assert!(!claimed);
+        let e = e.unwrap();
+        assert_eq!((e.kind, e.axes, e.scroll), (EventKind::Scroll, None, (0.0, 100.0)));
+    }
+
+    #[test]
+    fn scroll_is_reported_when_no_tool_or_box_zoom_is_active() {
+        let mut s = scene();
+        let before = s.primary().view;
+        for mode in [None, Some(InteractionMode::BoxZoom)] {
+            let mut i = interaction();
+            i.set_mode(mode);
+            let (claimed, e) = i.scroll(50.0, 50.0, (3.0, -40.0), Modifiers::default(), true, &mut s);
+            let e = e.unwrap();
+            assert!(!claimed);
+            assert_eq!((e.axes, e.data, e.scroll), (Some(0), Some((1.0, 1.0)), (3.0, -40.0)));
+            assert_eq!(s.primary().view, before);
+        }
+    }
+
+    #[test]
+    fn nothing_is_built_when_scroll_is_not_wanted() {
+        let mut s = scene();
+        let (claimed, e) = interaction().scroll(50.0, 50.0, (0.0, 1.0), Modifiers::default(), false, &mut s);
+        assert!(!claimed && e.is_none());
     }
 }

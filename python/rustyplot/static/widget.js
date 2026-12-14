@@ -519,7 +519,7 @@ async function render({ model, el }) {
     model.on("msg:custom", onMessage);
 
     const BUTTON_NAMES = ["left", "middle", "right"];
-    const EVENT_KINDS = ["press", "release", "click", "move", "enter", "leave"];
+    const EVENT_KINDS = ["press", "release", "click", "move", "enter", "leave", "scroll"];
     const MODIFIER_BITS = [
         [1, "shift"],
         [2, "ctrl"],
@@ -573,7 +573,7 @@ async function render({ model, el }) {
             const name = EVENT_KINDS[e[0]];
             const hits = [];
             for (let i = 0; i < e[9]; i++) {
-                const [artist, index, x, y] = e.slice(10 + 4 * i, 14 + 4 * i);
+                const [artist, index, x, y] = e.slice(12 + 4 * i, 16 + 4 * i);
                 hits.push({ artist, index, x, y });
             }
             model.send({
@@ -588,6 +588,8 @@ async function render({ model, el }) {
                 button: e[6] < 0 ? null : BUTTON_NAMES[e[6]],
                 modifiers: MODIFIER_BITS.filter(([bit]) => e[7] & bit).map(([, n]) => n),
                 clicks: e[8],
+                dx: e[10],
+                dy: e[11],
                 hits,
             });
         }
@@ -652,13 +654,18 @@ async function render({ model, el }) {
         const [px, py] = toPixels(event);
         // deltaMode 1 is lines, 2 is pages; normalise both to pixels.
         const scale = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? 100 : 1;
+        flushHover();
+        const zoomed = plot.scroll(px, py, event.deltaX * scale, event.deltaY * scale, modifierBits(event));
+        drainEvents();
         // Only claim the wheel event (blocking the page/notebook from
-        // scrolling under the cursor) when it actually did something --
-        // `plot.wheel` is a no-op unless pan/zoom is the active tool.
-        if (plot.wheel(px, py, event.deltaY * scale)) {
+        // scrolling under the cursor) when it did something: the pan/zoom
+        // tool zoomed, or a `scroll` callback wants the wheel.
+        if (zoomed) {
             event.preventDefault();
             requestDraw();
             syncView();
+        } else if (model.get("_events").includes("scroll")) {
+            event.preventDefault();
         }
     };
 

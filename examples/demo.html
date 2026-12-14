@@ -110,7 +110,7 @@
             const frames = 30;
             const t1 = performance.now();
             for (let i = 0; i < frames; i++) {
-                plot.wheel(400, 280, i % 2 === 0 ? -20 : 20);
+                plot.scroll(400, 280, 0, i % 2 === 0 ? -20 : 20, 0);
                 plot.draw();
             }
             const perFrame = ((performance.now() - t1) / frames).toFixed(2);
@@ -121,7 +121,7 @@
 
             canvas.addEventListener("wheel", (e) => {
                 e.preventDefault();
-                plot.wheel(e.offsetX, e.offsetY, e.deltaY);
+                plot.scroll(e.offsetX, e.offsetY, 0, e.deltaY, 0);
                 plot.draw();
             }, { passive: false });
             plot.set_mode("pan_zoom");

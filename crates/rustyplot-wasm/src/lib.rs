@@ -41,6 +41,7 @@ fn kind_code(kind: EventKind) -> u8 {
         EventKind::Move => 3,
         EventKind::Enter => 4,
         EventKind::Leave => 5,
+        EventKind::Scroll => 6,
     }
 }
 
@@ -62,6 +63,8 @@ fn encode_event(e: &PointerEvent) -> Vec<f64> {
         e.modifiers.0 as f64,
         e.clicks as f64,
         e.hits.len() as f64,
+        e.scroll.0 as f64,
+        e.scroll.1 as f64,
     ];
     for h in &e.hits {
         v.extend([h.artist.0 as f64, h.index as f64, h.x as f64, h.y as f64]);
@@ -697,7 +700,7 @@ impl Plot {
     }
 
     /// Declare which events to queue: bit `n` for kind code `n` (press 0,
-    /// release 1, click 2, move 3, enter 4, leave 5).
+    /// release 1, click 2, move 3, enter 4, leave 5, scroll 6).
     pub fn set_subscriptions(&mut self, mask: u8) {
         self.subscribed = mask;
         if mask == 0 {
@@ -707,7 +710,8 @@ impl Plot {
 
     /// Pops the oldest queued pointer event, flat-encoded as
     /// `[kind, axes, x, y, px, py, button, modifiers, clicks, n_hits,
-    /// (artist, index, x, y) * n_hits]` with kind 0 press, 1 release, 2 click;
+    /// scroll_x, scroll_y, (artist, index, x, y) * n_hits]` with kind 0 press,
+    /// 1 release, 2 click, 3 move, 4 enter, 5 leave, 6 scroll;
     /// `axes` -1 and `x`/`y` NaN outside every axes.
     pub fn next_event(&mut self) -> Option<Box<[f64]>> {
         self.events.pop_front().map(Vec::into_boxed_slice)
@@ -739,9 +743,18 @@ impl Plot {
         self.interaction.cancel();
     }
 
-    /// Returns `true` if the view changed and the caller should redraw.
-    pub fn wheel(&mut self, px: f32, py: f32, delta: f32) -> bool {
-        self.interaction.wheel(px, py, delta, &mut self.scene)
+    /// The wheel scrolled by `(dx, dy)` pixels. Returns `true` if the pan/zoom
+    /// tool zoomed with it (so the caller should redraw, sync the view and
+    /// stop the page scrolling); otherwise a `scroll` event is queued if
+    /// someone subscribed to it.
+    pub fn scroll(&mut self, px: f32, py: f32, dx: f32, dy: f32, modifiers: u8) -> bool {
+        let want = self.subscribed & (1 << kind_code(EventKind::Scroll)) != 0;
+        let (zoomed, event) =
+            self.interaction.scroll(px, py, (dx, dy), Modifiers(modifiers), want, &mut self.scene);
+        if let Some(e) = event {
+            self.queue(&e);
+        }
+        zoomed
     }
 
     /// Sets the active toolbar tool: `"pan_zoom"`, `"box_zoom"`,

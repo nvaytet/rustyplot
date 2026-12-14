@@ -226,7 +226,7 @@ with fig.hold():
 def report(event):
     print(event.name, event.button, event.axes, event.x, event.y, event.hits)
 
-cid = fig.connect("press", report)   # "press", "release", "click", "move", "enter", "leave"
+cid = fig.connect("press", report)   # "press", "release", "click", "move", "enter", "leave", "scroll"
 fig.disconnect(cid)
 ```
 
@@ -251,8 +251,11 @@ fig.connect("click", lambda e: e.hits and print(e.hits[0].index))
 button, `clicks` is 0 and `hits` is empty. Nothing is sent to Python, and the browser does
 no extra work, for events nobody connected.
 
+`scroll` carries the wheel movement as `event.dx`, `event.dy` (pixels, positive `dy` is down).
+Connecting it stops the page scrolling over the plot.
+
 **Toolbar tools.** The pan and zoom-box tools use the left button, so while one is active
-left presses, releases and clicks, and moves during its drag, are not reported. The middle and right buttons still
+left presses, releases and clicks, moves during its drag, and the wheel over an axes in pan/zoom mode (it zooms), are not reported. The middle and right buttons still
 are, which lets you add or delete markers while navigating. The browser's context menu is
 suppressed over the plot while a `press`, `release` or `click` callback is connected.
 
